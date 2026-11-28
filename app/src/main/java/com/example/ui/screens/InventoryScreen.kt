@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -307,38 +306,13 @@ private fun ProductEditorDialog(
     var stockQty by remember { mutableStateOf(initial?.stockQuantity?.toString() ?: "10") }
     var videoUrl by remember { mutableStateOf(initial?.videoUrl ?: "") }
 
-    var showScannerDialog by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) strings.addProduct else strings.editProduct) },
-        text = {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = { Text(strings.productName) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = { showScannerDialog = true },
-                            modifier = Modifier.testTag("scan_qr_product_button")
-                        ) {
-                            Icon(
-                                androidx.compose.material.icons.Icons.Filled.QrCodeScanner,
-                                contentDescription = strings.scanQrCode,
-                                tint = SovereignGold
-                            )
-                        }
-                    }
-                }
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(strings.productName) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 item {
                     Text(strings.productCategoryLabel, style = MaterialTheme.typography.labelLarge)
                     Row(
@@ -444,13 +418,5 @@ private fun ProductEditorDialog(
         }
     )
 
-    if (showScannerDialog) {
-        QrScannerDialog(
-            onScanResult = { code ->
-                name = code
-                showScannerDialog = false
-            },
-            onDismiss = { showScannerDialog = false }
-        )
-    }
+
 }

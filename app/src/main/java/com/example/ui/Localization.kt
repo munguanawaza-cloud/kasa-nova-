@@ -134,12 +134,6 @@ data class KasaStrings(
     val navCollections: String,
     val navStock: String,
     val navCrm: String,
-    val navAi: String,
-    val scanQrCode: String,
-    val scanBarcodeTitle: String,
-    val cameraPermissionNeeded: String,
-    val grantCamera: String,
-    val manualCodeFallback: String
 )
 
 val FrenchStrings = KasaStrings(
@@ -269,12 +263,7 @@ val FrenchStrings = KasaStrings(
     navCollections = "Crédits",
     navStock = "Stock",
     navCrm = "CRM",
-    navAi = "AI",
-    scanQrCode = "Scanner QR / Code-barres",
-    scanBarcodeTitle = "Scanner de Code-barres / QR",
-    cameraPermissionNeeded = "L'accès à la caméra est requis pour scanner les codes-barres des produits.",
-    grantCamera = "Autoriser Caméra",
-    manualCodeFallback = "Ou saisir le code manuellement"
+    navAi = "AI"
 )
 
 val ArabicStrings = KasaStrings(
@@ -404,12 +393,7 @@ val ArabicStrings = KasaStrings(
     navCollections = "تحصيل",
     navStock = "مخزون",
     navCrm = "العملاء",
-    navAi = "الذكاء",
-    scanQrCode = "مسح QR / باركود",
-    scanBarcodeTitle = "مسح باركود المنتج أو QR",
-    cameraPermissionNeeded = "إذن الكاميرا مطلوب لمسح رموز المنتجات وإضافتها بسرعة.",
-    grantCamera = "السحابة / إذن الكاميرا",
-    manualCodeFallback = "أو أدخل الكود يدوياً"
+    navAi = "الذكاء"
 )
 
 val LocalKasaStrings = staticCompositionLocalOf { FrenchStrings }
