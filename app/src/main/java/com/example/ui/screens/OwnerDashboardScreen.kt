@@ -169,13 +169,13 @@ fun OwnerDashboardScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = if (state.isOnline) {
-                                    "Online · ${state.unsyncedCount} pending"
-                                } else {
-                                    strings.syncOffline
+                                text = when {
+                                    state.isSyncing -> "${strings.modeSyncing} · ${state.unsyncedCount} pending"
+                                    state.isFirebaseAvailable && (state.isCloudSignedIn) && state.isOnline -> "${strings.modeCloudSynced} · ${state.unsyncedCount} pending"
+                                    else -> "${strings.modeLocalOnly} · ${state.unsyncedCount} pending"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (state.isOnline) UsdEmerald else PromiseAmber
+                                color = if (state.isFirebaseAvailable && state.isCloudSignedIn && state.isOnline) UsdEmerald else PromiseAmber
                             )
                         }
                     }
