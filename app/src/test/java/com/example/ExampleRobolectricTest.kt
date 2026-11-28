@@ -77,6 +77,12 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("cash_on_hand_card").assertIsDisplayed()
 
     composeRule.onNodeWithTag("top_back_button").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_new_sale"))
+    composeRule.onNodeWithTag("tile_new_sale").performClick()
+    composeRule.onNodeWithTag("sale_customer_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("sale_product_dropdown").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("top_back_button").performClick()
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_lead_finder"))
     composeRule.onNodeWithTag("tile_lead_finder").performClick()
     composeRule.onNodeWithTag("lead_tab_analytics").performClick()
