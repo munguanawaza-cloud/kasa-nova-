@@ -108,26 +108,31 @@ class FirebaseSyncManager(
                         return@addSnapshotListener
                     }
                     val list = snapshot?.documents?.mapNotNull { doc ->
-                        val amount = doc.getDouble("amount") ?: return@mapNotNull null
-                        val currency = doc.getString("currency") ?: "USD"
-                        val otp = doc.getString("otp") ?: "0000"
-                        val status = doc.getString("status") ?: "PENDING"
-                        val agentName = doc.getString("agentName") ?: "Agent"
-                        val note = doc.getString("note") ?: ""
-                        val createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time
-                            ?: System.currentTimeMillis()
-                        val confirmedAt = (doc.get("confirmedAt") as? Timestamp)?.toDate()?.time
-                        CashDropRecord(
-                            id = doc.id,
-                            amount = amount,
-                            currency = currency,
-                            otp = otp,
-                            status = status,
-                            agentName = agentName,
-                            note = note,
-                            createdAtMillis = createdAt,
-                            confirmedAtMillis = confirmedAt
-                        )
+                        runCatching {
+                            val rawAmount = doc.get("amount") as? Number ?: return@runCatching null
+                            val amount = rawAmount.toDouble()
+                            val currency = (doc.get("currency") as? String) ?: "USD"
+                            val otp = (doc.get("otp") as? String) ?: "0000"
+                            val status = (doc.get("status") as? String) ?: "PENDING"
+                            val agentName = (doc.get("agentName") as? String) ?: "Agent"
+                            val note = (doc.get("note") as? String) ?: ""
+                            val createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time
+                                ?: System.currentTimeMillis()
+                            val confirmedAt = (doc.get("confirmedAt") as? Timestamp)?.toDate()?.time
+                            CashDropRecord(
+                                id = doc.id,
+                                amount = amount,
+                                currency = currency,
+                                otp = otp,
+                                status = status,
+                                agentName = agentName,
+                                note = note,
+                                createdAtMillis = createdAt,
+                                confirmedAtMillis = confirmedAt
+                            )
+                        }.onFailure { err ->
+                            Log.w(TAG, "Skipping malformed cash drop doc ${doc.id}: ${err.message}")
+                        }.getOrNull()
                     } ?: emptyList()
                     trySend(list)
                 }
@@ -245,18 +250,22 @@ class FirebaseSyncManager(
                         return@addSnapshotListener
                     }
                     val list = snapshot?.documents?.mapNotNull { doc ->
-                        val role = doc.getString("senderRole") ?: "AGENT"
-                        val name = doc.getString("senderName") ?: role
-                        val text = doc.getString("text") ?: return@mapNotNull null
-                        val createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time
-                            ?: System.currentTimeMillis()
-                        ChatMessageRecord(
-                            id = doc.id,
-                            senderRole = role,
-                            senderName = name,
-                            text = text,
-                            createdAtMillis = createdAt
-                        )
+                        runCatching {
+                            val role = (doc.get("senderRole") as? String) ?: "AGENT"
+                            val name = (doc.get("senderName") as? String) ?: role
+                            val text = (doc.get("text") as? String) ?: return@runCatching null
+                            val createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time
+                                ?: System.currentTimeMillis()
+                            ChatMessageRecord(
+                                id = doc.id,
+                                senderRole = role,
+                                senderName = name,
+                                text = text,
+                                createdAtMillis = createdAt
+                            )
+                        }.onFailure { err ->
+                            Log.w(TAG, "Skipping malformed chat doc ${doc.id}: ${err.message}")
+                        }.getOrNull()
                     } ?: emptyList()
                     trySend(list)
                 }

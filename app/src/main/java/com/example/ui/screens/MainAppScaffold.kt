@@ -78,6 +78,7 @@ import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.UsdEmeraldDark
 import com.example.ui.theme.kasaAmbientBackgroundBrush
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 
 object KasaRoutes {
     const val ROUTE_DASHBOARD = "dashboard"
@@ -94,15 +95,25 @@ object KasaRoutes {
 }
 
 @Composable
-fun AppNavigation() {
+fun AppNavigation(
+    kasaViewModel: KasaViewModel = viewModel()
+) {
     val context = LocalContext.current
     val credentialManager = remember(context) {
         runCatching { CredentialManager.create(context) }.getOrNull()
     }
     val hasGoogleConfig = remember(context) { hasGoogleSignInConfig(context) }
-    val authFlow = remember(context) { safeAuthStateFlow(context) }
+    val authFlow = remember(context, hasGoogleConfig) {
+        if (hasGoogleConfig) safeAuthStateFlow(context) else flowOf(null)
+    }
     val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(currentUser?.uid) {
+        if (currentUser != null) {
+            kasaViewModel.refreshAfterSignIn()
+        }
+    }
 
     MainAppScaffold(
         showAuthAction = hasGoogleConfig,
@@ -111,8 +122,12 @@ fun AppNavigation() {
             onGoogleSignInClicked(
                 context = context,
                 credentialManager = credentialManager,
-                onAuthSuccess = {},
-                onAuthError = {},
+                onAuthSuccess = {
+                    kasaViewModel.refreshAfterSignIn()
+                },
+                onAuthError = { err ->
+                    kasaViewModel.showBanner(err)
+                },
                 scope = scope
             )
         },
@@ -120,9 +135,13 @@ fun AppNavigation() {
             signOutUser(
                 context = context,
                 credentialManager = credentialManager,
-                scope = scope
+                scope = scope,
+                onSignOutComplete = {
+                    kasaViewModel.refreshAfterSignIn()
+                }
             )
-        }
+        },
+        kasaViewModel = kasaViewModel
     )
 }
 

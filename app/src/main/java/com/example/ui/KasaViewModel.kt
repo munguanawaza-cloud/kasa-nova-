@@ -24,6 +24,7 @@ import com.example.data.sync.FirebaseSyncManager
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -86,6 +87,9 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(KasaUiState(isOnline = repository.isOnline()))
     val uiState: StateFlow<KasaUiState> = _uiState.asStateFlow()
+
+    private var cashDropStreamJob: Job? = null
+    private var chatStreamJob: Job? = null
 
     init {
         observeLocalLedgers()
@@ -191,7 +195,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun observeCloudStreams() {
-        viewModelScope.launch(Dispatchers.IO) {
+        cashDropStreamJob?.cancel()
+        cashDropStreamJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.observeCashDrops()
                     .catch { err -> Log.w("KasaViewModel", "Cloud cash drops skipped: ${err.message}") }
@@ -204,7 +209,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 Log.w("KasaViewModel", "Cloud cash drops stream error: ${e.message}")
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        chatStreamJob?.cancel()
+        chatStreamJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 combine(
                     repository.observeChatMessages()
@@ -237,8 +243,19 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshAfterSignIn() {
+        refreshConnectivity()
+        observeCloudStreams()
+    }
+
     fun refreshConnectivity() {
         _uiState.update { it.copy(isOnline = repository.isOnline()) }
+    }
+
+    fun showBanner(message: String) {
+        if (message.isNotBlank()) {
+            _uiState.update { it.copy(bannerMessage = message) }
+        }
     }
 
     fun toggleLanguage() {
@@ -316,19 +333,26 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         source: String,
         loyaltyPoints: Int = 0
     ) {
-        viewModelScope.launch {
-            repository.saveCustomer(
-                CustomerEntity(
-                    id = id,
-                    name = name.trim(),
-                    phone = phone.trim(),
-                    address = address.trim(),
-                    gpsLat = gpsLat,
-                    gpsLng = gpsLng,
-                    source = source,
-                    loyaltyPoints = loyaltyPoints
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.saveCustomer(
+                    CustomerEntity(
+                        id = id,
+                        name = name.trim(),
+                        phone = phone.trim(),
+                        address = address.trim(),
+                        gpsLat = gpsLat,
+                        gpsLng = gpsLng,
+                        source = source,
+                        loyaltyPoints = loyaltyPoints
+                    )
                 )
-            )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "saveCustomer failed", e)
+                showBanner(e.localizedMessage ?: "Failed to save customer")
+            }
         }
     }
 
@@ -343,27 +367,41 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         stockQuantity: Int,
         videoUrl: String
     ) {
-        viewModelScope.launch {
-            repository.saveProduct(
-                ProductEntity(
-                    id = id,
-                    name = name.trim(),
-                    category = category,
-                    costUsd = costUsd,
-                    costCdf = costCdf,
-                    priceUsd = priceUsd,
-                    priceCdf = priceCdf,
-                    stockQuantity = stockQuantity.coerceAtLeast(0),
-                    videoUrl = videoUrl.trim()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.saveProduct(
+                    ProductEntity(
+                        id = id,
+                        name = name.trim(),
+                        category = category,
+                        costUsd = costUsd,
+                        costCdf = costCdf,
+                        priceUsd = priceUsd,
+                        priceCdf = priceCdf,
+                        stockQuantity = stockQuantity.coerceAtLeast(0),
+                        videoUrl = videoUrl.trim()
+                    )
                 )
-            )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "saveProduct failed", e)
+                showBanner(e.localizedMessage ?: "Failed to save product")
+            }
         }
     }
 
     fun adjustStock(product: ProductEntity, delta: Int) {
         val nextQty = (product.stockQuantity + delta).coerceAtLeast(0)
-        viewModelScope.launch {
-            repository.saveProduct(product.copy(stockQuantity = nextQty))
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.saveProduct(product.copy(stockQuantity = nextQty))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "adjustStock failed", e)
+                showBanner(e.localizedMessage ?: "Failed to update stock")
+            }
         }
     }
 
@@ -381,31 +419,40 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
-            val dueMillis = if (saleType == SaleType.INSTALLMENT) {
-                TimeUtils.defaultDueDateMillis(daysAhead = dueDaysAhead.coerceAtLeast(1))
-            } else {
-                0L
-            }
-            val result = repository.createSale(
-                customer = customer,
-                product = product,
-                quantity = quantity,
-                saleType = saleType,
-                currency = currency,
-                paidAmountInput = paidAmountInput,
-                dueDateMillis = dueMillis,
-                signaturePath = signaturePath,
-                isGiveawayEntry = isGiveawayEntry
-            )
-            result.fold(
-                onSuccess = { sale ->
-                    _uiState.update { it.copy(lastCreatedSale = sale) }
-                    onSuccess(sale)
-                },
-                onFailure = { err ->
-                    onError(err.localizedMessage ?: "Sale blocked")
+            try {
+                val dueMillis = if (saleType == SaleType.INSTALLMENT) {
+                    TimeUtils.defaultDueDateMillis(daysAhead = dueDaysAhead.coerceAtLeast(1))
+                } else {
+                    0L
                 }
-            )
+                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    repository.createSale(
+                        customer = customer,
+                        product = product,
+                        quantity = quantity,
+                        saleType = saleType,
+                        currency = currency,
+                        paidAmountInput = paidAmountInput,
+                        dueDateMillis = dueMillis,
+                        signaturePath = signaturePath,
+                        isGiveawayEntry = isGiveawayEntry
+                    )
+                }
+                result.fold(
+                    onSuccess = { sale ->
+                        _uiState.update { it.copy(lastCreatedSale = sale) }
+                        onSuccess(sale)
+                    },
+                    onFailure = { err ->
+                        onError(err.localizedMessage ?: "Sale blocked")
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "createSale failed", e)
+                onError(e.localizedMessage ?: "Sale blocked")
+            }
         }
     }
 
@@ -416,74 +463,111 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
-            val result = repository.receiveInstallmentPayment(sale, amount)
-            result.fold(
-                onSuccess = { outcome ->
-                    if (outcome.earlyBirdApplied) {
-                        val strings = if (_uiState.value.language == AppLanguage.FR) {
-                            FrenchStrings
-                        } else {
-                            ArabicStrings
-                        }
-                        _uiState.update { it.copy(greenToastMessage = strings.earlyBirdToast) }
-                    }
-                    onSuccess(outcome)
-                },
-                onFailure = { err ->
-                    onError(err.localizedMessage ?: "Payment failed")
+            try {
+                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    repository.receiveInstallmentPayment(sale, amount)
                 }
-            )
+                result.fold(
+                    onSuccess = { outcome ->
+                        if (outcome.earlyBirdApplied) {
+                            val strings = if (_uiState.value.language == AppLanguage.FR) {
+                                FrenchStrings
+                            } else {
+                                ArabicStrings
+                            }
+                            _uiState.update { it.copy(greenToastMessage = strings.earlyBirdToast) }
+                        }
+                        onSuccess(outcome)
+                    },
+                    onFailure = { err ->
+                        onError(err.localizedMessage ?: "Payment failed")
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "receiveInstallmentPayment failed", e)
+                onError(e.localizedMessage ?: "Payment failed")
+            }
         }
     }
 
     fun addExpense(title: String, amount: Double, currency: String) {
         if (title.isBlank() || amount <= 0.0) return
-        viewModelScope.launch {
-            repository.addExpense(title, amount, currency)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.addExpense(title, amount, currency)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "addExpense failed", e)
+                showBanner(e.localizedMessage ?: "Failed to record expense")
+            }
         }
     }
 
     fun createCashDrop(amount: Double, currency: String, agentName: String, note: String) {
         if (amount <= 0.0) return
         viewModelScope.launch {
-            val result = repository.createCashDrop(amount, currency, agentName, note)
-            result.fold(
-                onSuccess = { drop ->
-                    _uiState.update { it.copy(latestCashDropOtp = drop, bannerMessage = null) }
-                },
-                onFailure = { err ->
-                    _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Cash drop error") }
-                }
-            )
+            try {
+                val result = repository.createCashDrop(amount, currency, agentName, note)
+                result.fold(
+                    onSuccess = { drop ->
+                        _uiState.update { it.copy(latestCashDropOtp = drop, bannerMessage = null) }
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Cash drop error") }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "createCashDrop failed", e)
+                showBanner(e.localizedMessage ?: "Cash drop error")
+            }
         }
     }
 
     fun confirmCashDropOtp(drop: CashDropRecord, enteredOtp: String) {
         viewModelScope.launch {
-            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
-            val result = repository.confirmCashDropWithOtp(drop, enteredOtp)
-            result.fold(
-                onSuccess = {
-                    _uiState.update { it.copy(greenToastMessage = strings.otpConfirmedSuccess) }
-                },
-                onFailure = { err ->
-                    val msg = if (err.message == "INVALID_OTP") {
-                        strings.otpInvalidError
-                    } else {
-                        err.localizedMessage ?: "Error"
+            try {
+                val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+                val result = repository.confirmCashDropWithOtp(drop, enteredOtp)
+                result.fold(
+                    onSuccess = {
+                        _uiState.update { it.copy(greenToastMessage = strings.otpConfirmedSuccess) }
+                    },
+                    onFailure = { err ->
+                        val msg = if (err.message == "INVALID_OTP") {
+                            strings.otpInvalidError
+                        } else {
+                            err.localizedMessage ?: "Error"
+                        }
+                        _uiState.update { it.copy(bannerMessage = msg) }
                     }
-                    _uiState.update { it.copy(bannerMessage = msg) }
-                }
-            )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "confirmCashDropOtp failed", e)
+                showBanner(e.localizedMessage ?: "OTP confirmation failed")
+            }
         }
     }
 
     fun sendChatMessage(senderRole: String, senderName: String, text: String) {
         if (text.isBlank()) return
-        viewModelScope.launch {
-            val res = repository.sendChatMessage(senderRole, senderName, text)
-            res.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Chat send error") }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = repository.sendChatMessage(senderRole, senderName, text)
+                res.onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Chat send error") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "sendChatMessage failed", e)
+                showBanner(e.localizedMessage ?: "Chat send error")
             }
         }
     }
@@ -700,26 +784,33 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun savePotentialLead(lead: AiLeadProfile) {
         if (lead.id in _uiState.value.savedLeadIds) return
-        viewModelScope.launch {
-            repository.savePotentialLead(
-                name = lead.name,
-                phone = lead.phone,
-                address = "${lead.neighborhood}, Kolwezi (${lead.productInterest})",
-                gpsLat = lead.gpsLat,
-                gpsLng = lead.gpsLng,
-                source = lead.source
-            )
-            val isArabic = _uiState.value.language == AppLanguage.AR
-            val msg = if (isArabic) {
-                "تم حفظ ${lead.name} في قاعدة البيانات (POTENTIAL)"
-            } else {
-                "${lead.name} enregistré dans Room (POTENTIAL)"
-            }
-            _uiState.update {
-                it.copy(
-                    savedLeadIds = it.savedLeadIds + lead.id,
-                    greenToastMessage = msg
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.savePotentialLead(
+                    name = lead.name,
+                    phone = lead.phone,
+                    address = "${lead.neighborhood}, Kolwezi (${lead.productInterest})",
+                    gpsLat = lead.gpsLat,
+                    gpsLng = lead.gpsLng,
+                    source = lead.source
                 )
+                val isArabic = _uiState.value.language == AppLanguage.AR
+                val msg = if (isArabic) {
+                    "تم حفظ ${lead.name} في قاعدة البيانات (POTENTIAL)"
+                } else {
+                    "${lead.name} enregistré dans Room (POTENTIAL)"
+                }
+                _uiState.update {
+                    it.copy(
+                        savedLeadIds = it.savedLeadIds + lead.id,
+                        greenToastMessage = msg
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("KasaViewModel", "savePotentialLead failed", e)
+                showBanner(e.localizedMessage ?: "Failed to save lead")
             }
         }
     }

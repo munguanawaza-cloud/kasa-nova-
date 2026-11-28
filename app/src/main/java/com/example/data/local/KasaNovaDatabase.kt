@@ -42,25 +42,29 @@ class KasaTransactionConverters {
     fun fromTransactionType(value: TransactionType): String = value.name
 
     @TypeConverter
-    fun toTransactionType(value: String): TransactionType = TransactionType.valueOf(value)
+    fun toTransactionType(value: String): TransactionType =
+        runCatching { TransactionType.valueOf(value) }.getOrDefault(TransactionType.SALE)
 
     @TypeConverter
     fun fromCurrencyType(value: CurrencyType): String = value.name
 
     @TypeConverter
-    fun toCurrencyType(value: String): CurrencyType = CurrencyType.valueOf(value)
+    fun toCurrencyType(value: String): CurrencyType =
+        runCatching { CurrencyType.valueOf(value) }.getOrDefault(CurrencyType.USD)
 
     @TypeConverter
     fun fromPaymentChannel(value: PaymentChannel): String = value.name
 
     @TypeConverter
-    fun toPaymentChannel(value: String): PaymentChannel = PaymentChannel.valueOf(value)
+    fun toPaymentChannel(value: String): PaymentChannel =
+        runCatching { PaymentChannel.valueOf(value) }.getOrDefault(PaymentChannel.CASH_USD)
 
     @TypeConverter
     fun fromSyncStatus(value: SyncStatus): String = value.name
 
     @TypeConverter
-    fun toSyncStatus(value: String): SyncStatus = SyncStatus.valueOf(value)
+    fun toSyncStatus(value: String): SyncStatus =
+        runCatching { SyncStatus.valueOf(value) }.getOrDefault(SyncStatus.PENDING)
 }
 
 // ==========================================

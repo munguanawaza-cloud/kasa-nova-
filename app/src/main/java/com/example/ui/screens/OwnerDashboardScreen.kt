@@ -313,82 +313,84 @@ fun OwnerDashboardScreen(
 
         // Quick Operational Actions Row (Cloud Sync, Expense, Sample Data)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onSyncNow,
-                    enabled = !state.isSyncing,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("sync_cloud_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (state.isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = !state.isSyncing,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sync_cloud_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = SovereignGold)
+                    ) {
+                        if (state.isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (state.unsyncedCount == 0) Icons.Filled.CloudDone else Icons.Filled.CloudSync,
+                                contentDescription = strings.syncNow,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.syncNow, maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = { showExpenseDialog = true },
+                        modifier = Modifier.testTag("add_expense_button")
+                    ) {
                         Icon(
-                            imageVector = if (state.unsyncedCount == 0) Icons.Filled.CloudDone else Icons.Filled.CloudSync,
-                            contentDescription = strings.syncNow,
+                            imageVector = Icons.Filled.ReceiptLong,
+                            contentDescription = strings.addExpense,
                             modifier = Modifier.size(18.dp)
                         )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.addExpense, maxLines = 1)
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.syncNow, maxLines = 1)
                 }
-
-                OutlinedButton(
-                    onClick = { showExpenseDialog = true },
-                    modifier = Modifier.testTag("add_expense_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ReceiptLong,
-                        contentDescription = strings.addExpense,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(strings.addExpense, maxLines = 1)
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { showSqliteExportDialog = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("export_sqlite_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Storage,
-                    contentDescription = "Export SQLite DB",
-                    tint = SovereignGold,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isArabic) "تصدير قاعدة البيانات (SQLite .db)" else "Exporter Base SQLite (.db)",
-                    color = SovereignGold
-                )
-            }
-            if (state.products.isEmpty() && state.customers.isEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = onSeedSampleData,
+                    onClick = { showSqliteExportDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("load_sample_data_button")
+                        .testTag("export_sqlite_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Dataset,
-                        contentDescription = strings.loadSampleData,
+                        imageVector = Icons.Filled.Storage,
+                        contentDescription = "Export SQLite DB",
+                        tint = SovereignGold,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.loadSampleData)
+                    Text(
+                        text = if (isArabic) "تصدير قاعدة البيانات (SQLite .db)" else "Exporter Base SQLite (.db)",
+                        color = SovereignGold
+                    )
+                }
+                if (state.products.isEmpty() && state.customers.isEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onSeedSampleData,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("load_sample_data_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Dataset,
+                            contentDescription = strings.loadSampleData,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.loadSampleData)
+                    }
                 }
             }
         }

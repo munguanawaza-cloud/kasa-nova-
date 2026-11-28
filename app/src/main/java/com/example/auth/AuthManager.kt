@@ -2,6 +2,7 @@ package com.example.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -86,6 +87,12 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "Auth"
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 private fun getFirebaseAuthOrNull(context: Context): FirebaseAuth? = runCatching {
     if (FirebaseApp.getApps(context).isEmpty()) {
         FirebaseApp.initializeApp(context)
@@ -108,6 +115,11 @@ fun resolveDefaultWebClientId(context: Context): String? = runCatching {
 fun hasGoogleSignInConfig(context: Context): Boolean = resolveDefaultWebClientId(context) != null
 
 internal fun safeAuthStateFlow(context: Context): Flow<FirebaseUser?> = callbackFlow {
+    if (!hasGoogleSignInConfig(context)) {
+        trySend(null)
+        close()
+        return@callbackFlow
+    }
     val auth = getFirebaseAuthOrNull(context)
     if (auth == null) {
         trySend(null)
@@ -194,7 +206,7 @@ fun onGoogleSignInClicked(
         onAuthError("Firebase Authentication unavailable right now.")
         return
     }
-    val activity = context as? Activity
+    val activity = context.findActivity()
     if (activity == null) {
         onAuthError("Activity context required for Google Sign-In")
         return

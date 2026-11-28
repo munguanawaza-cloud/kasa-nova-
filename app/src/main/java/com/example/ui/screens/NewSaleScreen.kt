@@ -495,9 +495,13 @@ fun NewSaleScreen(
                         onClick = {
                             val sale = lastCreatedSale ?: return@OutlinedButton
                             scope.launch {
-                                val cust = state.customers.find { it.id == sale.customerId }
-                                val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, cust)
-                                context.startActivity(PdfGenerator.buildSharePdfIntent(uri))
+                                runCatching {
+                                    val cust = state.customers.find { it.id == sale.customerId }
+                                    val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, cust)
+                                    context.startActivity(PdfGenerator.buildSharePdfIntent(uri))
+                                }.onFailure { err ->
+                                    errorMessage = err.localizedMessage ?: "PDF unavailable"
+                                }
                             }
                         },
                         modifier = Modifier

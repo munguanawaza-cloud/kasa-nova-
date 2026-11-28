@@ -212,8 +212,10 @@ fun CollectionsScreen(
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, customer)
-                                        context.startActivity(PdfGenerator.buildSharePdfIntent(uri))
+                                        runCatching {
+                                            val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, customer)
+                                            context.startActivity(PdfGenerator.buildSharePdfIntent(uri))
+                                        }
                                     }
                                 },
                                 modifier = Modifier.testTag("pdf_receipt_button_${sale.id}")
