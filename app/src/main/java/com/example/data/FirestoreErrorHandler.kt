@@ -1,6 +1,6 @@
 package com.example.data
 
-import android.util.Log
+import com.example.core.CrashReporter
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -51,6 +51,6 @@ fun handleFirestoreError(
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    CrashReporter.recordNonFatal("FirestoreError", "${operationType.value} ${path ?: ""}: $jsonString", rootError)
     return jsonString
 }

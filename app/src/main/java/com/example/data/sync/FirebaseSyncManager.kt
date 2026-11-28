@@ -3,7 +3,7 @@ package com.example.data.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.util.Log
+import com.example.core.CrashReporter
 import com.example.data.OperationType
 import com.example.data.handleFirestoreError
 import com.example.data.local.KasaDatabase
@@ -67,7 +67,7 @@ class FirebaseSyncManager(
         }
         FirebaseAuth.getInstance()
     }.onFailure { err ->
-        Log.w(TAG, "FirebaseAuth unavailable: ${err.message}")
+        CrashReporter.logBreadcrumb(TAG, "FirebaseAuth unavailable: ${err.message}")
     }.getOrNull()
 
     private fun getFirestoreOrNull(): FirebaseFirestore? = runCatching {
@@ -76,7 +76,7 @@ class FirebaseSyncManager(
         }
         FirebaseFirestore.getInstance()
     }.onFailure { err ->
-        Log.w(TAG, "FirebaseFirestore unavailable: ${err.message}")
+        CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
     }.getOrNull()
 
     fun isOnline(): Boolean = runCatching {
@@ -86,6 +86,10 @@ class FirebaseSyncManager(
         val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(false)
+
+    fun isFirebaseAvailable(): Boolean = getAuthOrNull() != null && getFirestoreOrNull() != null
+
+    fun isCloudSignedIn(): Boolean = runCatching { getAuthOrNull()?.currentUser != null }.getOrDefault(false)
 
     fun observeCashDrops(): Flow<List<CashDropRecord>> = callbackFlow {
         var registration: ListenerRegistration? = null
@@ -131,13 +135,13 @@ class FirebaseSyncManager(
                                 confirmedAtMillis = confirmedAt
                             )
                         }.onFailure { err ->
-                            Log.w(TAG, "Skipping malformed cash drop doc ${doc.id}: ${err.message}")
+                            CrashReporter.recordNonFatal(TAG, "Skipping malformed cash drop doc ${doc.id}", err)
                         }.getOrNull()
                     } ?: emptyList()
                     trySend(list)
                 }
         } catch (t: Throwable) {
-            Log.w(TAG, "observeCashDrops running in local-only mode: ${t.message}")
+            CrashReporter.logBreadcrumb(TAG, "observeCashDrops running in local-only mode: ${t.message}")
             trySend(emptyList())
             close()
         }
@@ -264,13 +268,13 @@ class FirebaseSyncManager(
                                 createdAtMillis = createdAt
                             )
                         }.onFailure { err ->
-                            Log.w(TAG, "Skipping malformed chat doc ${doc.id}: ${err.message}")
+                            CrashReporter.recordNonFatal(TAG, "Skipping malformed chat doc ${doc.id}", err)
                         }.getOrNull()
                     } ?: emptyList()
                     trySend(list)
                 }
         } catch (t: Throwable) {
-            Log.w(TAG, "observeChatMessages running in local-only mode: ${t.message}")
+            CrashReporter.logBreadcrumb(TAG, "observeChatMessages running in local-only mode: ${t.message}")
             trySend(emptyList())
             close()
         }

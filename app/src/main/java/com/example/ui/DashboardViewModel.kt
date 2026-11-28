@@ -1,9 +1,9 @@
 package com.example.ui
 
 import android.app.Application
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.CrashReporter
 import com.example.data.local.AppDatabase
 import com.example.data.local.CurrencyType
 import com.example.data.local.PaymentChannel
@@ -28,7 +28,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val cashBalanceUsd: StateFlow<Double> = transactionDao.getCashBalanceUSD()
         .map { it ?: 0.0 }
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing cashBalanceUsd", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing cashBalanceUsd", err)
             emit(0.0)
         }
         .stateIn(
@@ -40,7 +40,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val cashBalanceCdf: StateFlow<Double> = transactionDao.getCashBalanceCDF()
         .map { it ?: 0.0 }
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing cashBalanceCdf", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing cashBalanceCdf", err)
             emit(0.0)
         }
         .stateIn(
@@ -52,7 +52,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val totalSalesUsd: StateFlow<Double> = transactionDao.getTotalSalesUSD()
         .map { it ?: 0.0 }
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing totalSalesUsd", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing totalSalesUsd", err)
             emit(0.0)
         }
         .stateIn(
@@ -64,7 +64,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val totalExpensesUsd: StateFlow<Double> = transactionDao.getTotalExpensesUSD()
         .map { it ?: 0.0 }
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing totalExpensesUsd", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing totalExpensesUsd", err)
             emit(0.0)
         }
         .stateIn(
@@ -76,7 +76,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val totalSalesCdf: StateFlow<Double> = transactionDao.getTotalSalesCDF()
         .map { it ?: 0.0 }
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing totalSalesCdf", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing totalSalesCdf", err)
             emit(0.0)
         }
         .stateIn(
@@ -88,7 +88,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val totalExpensesCdf: StateFlow<Double> = transactionDao.getTotalExpensesCDF()
         .map { it ?: 0.0 }
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing totalExpensesCdf", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing totalExpensesCdf", err)
             emit(0.0)
         }
         .stateIn(
@@ -99,7 +99,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     val transactions: StateFlow<List<TransactionEntity>> = transactionDao.getAllTransactions()
         .catch { err ->
-            Log.e("DashboardViewModel", "Error observing transactions", err)
+            CrashReporter.recordNonFatal("DashboardViewModel", "Error observing transactions", err)
             emit(emptyList())
         }
         .stateIn(
@@ -134,7 +134,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("DashboardViewModel", "Failed to insert transaction", e)
+                CrashReporter.recordNonFatal("DashboardViewModel", "Failed to insert transaction", e)
             }
         }
     }

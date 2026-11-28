@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -12,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -20,12 +27,15 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,10 +47,12 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +66,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -74,7 +89,9 @@ import com.example.ui.FrenchStrings
 import com.example.ui.KasaViewModel
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.KasaNovaTheme
+import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
+import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldDark
 import com.example.ui.theme.kasaAmbientBackgroundBrush
 import kotlinx.coroutines.delay
@@ -214,11 +231,49 @@ fun MainAppScaffold(
                                 }
                             },
                             title = {
-                                Text(
-                                    text = strings.appTitle,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SovereignGold
-                                )
+                                val isCloudSynced = state.isFirebaseAvailable &&
+                                    (state.isCloudSignedIn || isSignedIn) &&
+                                    state.isOnline
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clickable {
+                                            kasaViewModel.refreshCloudStatus()
+                                            if (isCloudSynced) {
+                                                kasaViewModel.syncToCloud()
+                                            } else {
+                                                kasaViewModel.showBanner(strings.modeLocalOnlyDetail)
+                                            }
+                                        }
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = if (isCloudSynced) {
+                                                strings.modeCloudSyncedDetail
+                                            } else {
+                                                strings.modeLocalOnlyDetail
+                                            }
+                                        }
+                                        .testTag("sync_mode_indicator")
+                                ) {
+                                    Text(
+                                        text = strings.appTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SovereignGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    SyncModeIndicatorPill(
+                                        isCloudSynced = isCloudSynced,
+                                        isSyncing = state.isSyncing,
+                                        isDarkTheme = state.isDarkTheme,
+                                        label = when {
+                                            state.isSyncing -> strings.modeSyncing
+                                            isCloudSynced -> strings.modeCloudSynced
+                                            else -> strings.modeLocalOnly
+                                        }
+                                    )
+                                }
                             },
                             actions = {
                                 IconButton(
@@ -457,5 +512,75 @@ fun MainAppScaffold(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun SyncModeIndicatorPill(
+    isCloudSynced: Boolean,
+    isSyncing: Boolean,
+    isDarkTheme: Boolean,
+    label: String
+) {
+    val activeAccent = if (isCloudSynced) {
+        if (isDarkTheme) UsdEmerald else UsdEmeraldDark
+    } else {
+        if (isDarkTheme) PromiseAmber else Color(0xFF92400E)
+    }
+    val targetBg = if (isCloudSynced) {
+        UsdEmerald.copy(alpha = if (isDarkTheme) 0.16f else 0.14f)
+    } else {
+        PromiseAmber.copy(alpha = if (isDarkTheme) 0.16f else 0.14f)
+    }
+    val animatedBg by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = tween(durationMillis = 240),
+        label = "sync_mode_bg"
+    )
+    val animatedBorder by animateColorAsState(
+        targetValue = activeAccent.copy(alpha = 0.45f),
+        animationSpec = tween(durationMillis = 240),
+        label = "sync_mode_border"
+    )
+
+    Surface(
+        color = animatedBg,
+        shape = CircleShape,
+        border = BorderStroke(1.dp, animatedBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (isSyncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(11.dp),
+                    strokeWidth = 1.5.dp,
+                    color = activeAccent
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(activeAccent)
+                )
+                Icon(
+                    imageVector = if (isCloudSynced) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
+                    contentDescription = null,
+                    tint = activeAccent,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = activeAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

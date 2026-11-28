@@ -34,10 +34,10 @@ jobs:
           echo "::warning::app/google-services.json is missing; APK will build, but Google Sign-In requires uploading app/google-services.json or setting the GOOGLE_SERVICES_JSON secret."
         fi
 
-    - name: Set up JDK 17
+    - name: Set up JDK 21
       uses: actions/setup-java@v4
       with:
-        java-version: '17'
+        java-version: '21'
         distribution: 'temurin'
 
     - name: Setup Android SDK
@@ -89,6 +89,9 @@ jobs:
         if [ -n "$MAPS_KEY" ]; then
           echo "GOOGLE_MAPS_API_KEY=$MAPS_KEY" > .env
         fi
+
+    - name: Run Unit & Robolectric Tests
+      run: gradle :app:testDebugUnitTest --no-daemon
 
     - name: Build Debug APK
       run: gradle assembleDebug --no-daemon

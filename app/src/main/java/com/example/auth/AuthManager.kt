@@ -3,7 +3,6 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,6 +64,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.core.CrashReporter
 import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.CopperGold
 import com.example.ui.theme.UsdEmerald
@@ -99,7 +99,7 @@ private fun getFirebaseAuthOrNull(context: Context): FirebaseAuth? = runCatching
     }
     FirebaseAuth.getInstance()
 }.onFailure { err ->
-    Log.w(TAG, "FirebaseAuth unavailable: ${err.message}")
+    CrashReporter.logBreadcrumb(TAG, "FirebaseAuth unavailable: ${err.message}")
 }.getOrNull()
 
 fun resolveDefaultWebClientId(context: Context): String? = runCatching {
@@ -176,13 +176,14 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(context, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                CrashReporter.setUserContext(uid = result.user?.uid)
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Auto sign-in skipped: ${e.message}")
+            CrashReporter.logBreadcrumb(TAG, "Auto sign-in skipped: ${e.message}")
             onUnauthenticated()
         }
     }
@@ -225,16 +226,17 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                CrashReporter.setUserContext(uid = result.user?.uid)
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            CrashReporter.logBreadcrumb(TAG, "Google Sign-In flow cancelled: ${e.message}")
             onAuthCancelled()
         } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-In failed", e)
+            CrashReporter.recordNonFatal(TAG, "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Sign in failed")
         }
     }
@@ -251,13 +253,14 @@ fun signOutUser(
             runCatching {
                 credentialManager?.clearCredentialState(ClearCredentialStateRequest())
             }.onFailure { e ->
-                Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                CrashReporter.logBreadcrumb(TAG, "Failed to clear credential state: ${e.message}")
             }
             runCatching {
                 getFirebaseAuthOrNull(context)?.signOut()
             }.onFailure { e ->
-                Log.w(TAG, "Firebase signOut failed: ${e.message}")
+                CrashReporter.recordNonFatal(TAG, "Firebase signOut failed", e)
             }
+            CrashReporter.setUserContext(uid = null)
             onSignOutComplete()
         }
     }

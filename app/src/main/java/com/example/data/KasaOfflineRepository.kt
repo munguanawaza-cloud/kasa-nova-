@@ -43,6 +43,8 @@ class KasaOfflineRepository(
     fun observeLocalChatMessages(): Flow<List<ChatEntity>> = localDb.chatDao().observeAll()
 
     fun isOnline(): Boolean = syncManager.isOnline()
+    fun isFirebaseAvailable(): Boolean = syncManager.isFirebaseAvailable()
+    fun isCloudSignedIn(): Boolean = syncManager.isCloudSignedIn()
 
     suspend fun syncNow(): Result<SyncReport> = syncManager.syncPendingData()
 

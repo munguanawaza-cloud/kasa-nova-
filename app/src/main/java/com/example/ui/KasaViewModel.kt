@@ -1,12 +1,12 @@
 package com.example.ui
 
 import android.app.Application
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiLeadProfile
 import com.example.ai.AiQuickAction
 import com.example.ai.KasaAiManager
+import com.example.core.CrashReporter
 import com.example.data.InstallmentPaymentOutcome
 import com.example.data.KasaOfflineRepository
 import com.example.data.local.CurrencyCode
@@ -64,6 +64,8 @@ data class KasaUiState(
     val unsyncedCount: Int = 0,
     val isSyncing: Boolean = false,
     val isOnline: Boolean = false,
+    val isFirebaseAvailable: Boolean = false,
+    val isCloudSignedIn: Boolean = false,
     val bannerMessage: String? = null,
     val greenToastMessage: String? = null,
     val latestCashDropOtp: CashDropRecord? = null,
@@ -92,8 +94,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     private var chatStreamJob: Job? = null
 
     init {
+        CrashReporter.setUserContext(
+            uid = null,
+            languageCode = _uiState.value.language.name,
+            isOnline = _uiState.value.isOnline
+        )
         observeLocalLedgers()
         observeCloudStreams()
+        refreshCloudStatus()
     }
 
     private fun observeLocalLedgers() {
@@ -182,14 +190,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     isOnline = repository.isOnline()
                 )
             }.catch { err ->
-                Log.e("KasaViewModel", "Local ledger observation error", err)
+                CrashReporter.recordNonFatal("KasaViewModel", "Local ledger observation error", err)
             }.collect { updated ->
                 _uiState.value = updated
             }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "Failed observing local ledgers", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "Failed observing local ledgers", e)
             }
         }
     }
@@ -199,14 +207,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         cashDropStreamJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.observeCashDrops()
-                    .catch { err -> Log.w("KasaViewModel", "Cloud cash drops skipped: ${err.message}") }
+                    .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Cloud cash drops skipped: ${err.message}") }
                     .collect { drops ->
                         _uiState.update { it.copy(cashDrops = drops) }
                     }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("KasaViewModel", "Cloud cash drops stream error: ${e.message}")
+                CrashReporter.recordNonFatal("KasaViewModel", "Cloud cash drops stream error", e)
             }
         }
         chatStreamJob?.cancel()
@@ -231,25 +239,41 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                    .catch { err -> Log.w("KasaViewModel", "Chat stream skipped: ${err.message}") }
+                    .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Chat stream skipped: ${err.message}") }
                     .collect { messages ->
                         _uiState.update { it.copy(chatMessages = messages) }
                     }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("KasaViewModel", "Cloud chat stream error: ${e.message}")
+                CrashReporter.recordNonFatal("KasaViewModel", "Cloud chat stream error", e)
             }
         }
     }
 
     fun refreshAfterSignIn() {
-        refreshConnectivity()
+        refreshCloudStatus()
         observeCloudStreams()
     }
 
     fun refreshConnectivity() {
-        _uiState.update { it.copy(isOnline = repository.isOnline()) }
+        refreshCloudStatus()
+    }
+
+    fun refreshCloudStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val online = repository.isOnline()
+            val firebaseAvailable = repository.isFirebaseAvailable()
+            val cloudSignedIn = if (firebaseAvailable) repository.isCloudSignedIn() else false
+            _uiState.update {
+                it.copy(
+                    isOnline = online,
+                    isFirebaseAvailable = firebaseAvailable,
+                    isCloudSignedIn = cloudSignedIn
+                )
+            }
+            CrashReporter.setUserContext(uid = null, isOnline = online)
+        }
     }
 
     fun showBanner(message: String) {
@@ -261,6 +285,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLanguage() {
         _uiState.update {
             val next = if (it.language == AppLanguage.FR) AppLanguage.AR else AppLanguage.FR
+            CrashReporter.setUserContext(uid = null, languageCode = next.name)
             it.copy(language = next)
         }
     }
@@ -284,7 +309,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "seedSampleData failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "seedSampleData failed", e)
                 _uiState.update {
                     it.copy(bannerMessage = e.localizedMessage ?: "Failed to load sample data")
                 }
@@ -296,10 +321,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isSyncing = true, bannerMessage = null, isOnline = repository.isOnline()) }
             try {
+                val firebaseAvailable = repository.isFirebaseAvailable()
+                val cloudSignedIn = if (firebaseAvailable) repository.isCloudSignedIn() else false
                 val result = repository.syncNow()
                 _uiState.update { state ->
                     state.copy(
                         isSyncing = false,
+                        isFirebaseAvailable = firebaseAvailable,
+                        isCloudSignedIn = cloudSignedIn,
                         bannerMessage = result.fold(
                             onSuccess = { report ->
                                 val strings = if (state.language == AppLanguage.FR) FrenchStrings else ArabicStrings
@@ -312,7 +341,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "syncToCloud failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "syncToCloud failed", e)
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
@@ -350,7 +379,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "saveCustomer failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "saveCustomer failed", e)
                 showBanner(e.localizedMessage ?: "Failed to save customer")
             }
         }
@@ -385,7 +414,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "saveProduct failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "saveProduct failed", e)
                 showBanner(e.localizedMessage ?: "Failed to save product")
             }
         }
@@ -399,7 +428,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "adjustStock failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "adjustStock failed", e)
                 showBanner(e.localizedMessage ?: "Failed to update stock")
             }
         }
@@ -450,7 +479,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "createSale failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "createSale failed", e)
                 onError(e.localizedMessage ?: "Sale blocked")
             }
         }
@@ -486,7 +515,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "receiveInstallmentPayment failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "receiveInstallmentPayment failed", e)
                 onError(e.localizedMessage ?: "Payment failed")
             }
         }
@@ -500,7 +529,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "addExpense failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "addExpense failed", e)
                 showBanner(e.localizedMessage ?: "Failed to record expense")
             }
         }
@@ -522,7 +551,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "createCashDrop failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "createCashDrop failed", e)
                 showBanner(e.localizedMessage ?: "Cash drop error")
             }
         }
@@ -549,7 +578,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "confirmCashDropOtp failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "confirmCashDropOtp failed", e)
                 showBanner(e.localizedMessage ?: "OTP confirmation failed")
             }
         }
@@ -566,7 +595,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "sendChatMessage failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "sendChatMessage failed", e)
                 showBanner(e.localizedMessage ?: "Chat send error")
             }
         }
@@ -658,7 +687,10 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _uiState.update { it.copy(isAiGenerating = false) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "askAi failed", e)
                 _uiState.update { state ->
                     state.copy(
                         isAiGenerating = false,
@@ -711,7 +743,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e("KasaViewModel", "Lead search timed out", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "Lead search timed out", e)
                 _uiState.update {
                     it.copy(
                         isSearchingLeads = false,
@@ -721,7 +753,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "Lead search failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "Lead search failed", e)
                 _uiState.update {
                     it.copy(
                         isSearchingLeads = false,
@@ -761,7 +793,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e("KasaViewModel", "Swahili pitch timed out", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "Swahili pitch timed out", e)
                 _uiState.update {
                     it.copy(
                         generatingPitchLeadIds = it.generatingPitchLeadIds - leadId,
@@ -771,7 +803,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "Swahili pitch failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "Swahili pitch failed", e)
                 _uiState.update {
                     it.copy(
                         generatingPitchLeadIds = it.generatingPitchLeadIds - leadId,
@@ -809,7 +841,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("KasaViewModel", "savePotentialLead failed", e)
+                CrashReporter.recordNonFatal("KasaViewModel", "savePotentialLead failed", e)
                 showBanner(e.localizedMessage ?: "Failed to save lead")
             }
         }

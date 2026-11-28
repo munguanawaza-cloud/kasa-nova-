@@ -2,14 +2,17 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.example.auth.hasGoogleSignInConfig
+import com.example.core.CrashReporter
 import com.example.data.KasaOfflineRepository
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CurrencyType
@@ -24,6 +27,7 @@ import com.example.data.local.SaleType
 import com.example.data.local.SyncStatus
 import com.example.data.local.TransactionType
 import com.example.data.sync.FirebaseSyncManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -59,6 +63,9 @@ class ExampleRobolectricTest {
   @Test
   fun `mainActivity launches directly to dashboard and navigates without crash`() {
     assertNotNull(composeRule.activity)
+    composeRule.onNodeWithTag("sync_mode_indicator")
+      .assertIsDisplayed()
+      .assertTextContains("Local-only", substring = true)
     composeRule.onNodeWithTag("toggle_theme_button").assertIsDisplayed()
     composeRule.onNodeWithTag("toggle_language_button").assertIsDisplayed()
 
@@ -125,5 +132,35 @@ class ExampleRobolectricTest {
     assertEquals(CurrencyType.USD, converters.toCurrencyType("UNKNOWN_CURR"))
     assertEquals(PaymentChannel.CASH_USD, converters.toPaymentChannel("UNKNOWN_CHANNEL"))
     assertEquals(SyncStatus.PENDING, converters.toSyncStatus("UNKNOWN_SYNC"))
+  }
+
+  @Test
+  fun `crashReporter initializes and handles non fatal errors safely without crashing`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    CrashReporter.init(context)
+    CrashReporter.setUserContext(uid = null, languageCode = "FR", isOnline = false)
+    CrashReporter.logBreadcrumb("Test", "Smoke breadcrumb")
+    CrashReporter.recordNonFatal("Test", "Non-fatal test", IllegalStateException("Expected test"))
+    CrashReporter.recordNonFatal("Test", "Cancellation ignored", CancellationException("Cancelled"))
+  }
+
+  @Test
+  fun `crash txt viewer shows trace and clear button deletes crash file`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val crashFile = java.io.File(context.filesDir, "crash.txt")
+    crashFile.writeText("java.lang.IllegalStateException: Sample stack trace")
+    try {
+      ActivityScenario.launch(MainActivity::class.java).use {
+        composeRule.onNodeWithTag("clear_crash_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("crash_log_text")
+          .assertIsDisplayed()
+          .assertTextContains("Sample stack trace", substring = true)
+        composeRule.onNodeWithTag("clear_crash_button").performClick()
+        composeRule.waitForIdle()
+        assertFalse(crashFile.exists())
+      }
+    } finally {
+      crashFile.delete()
+    }
   }
 }
