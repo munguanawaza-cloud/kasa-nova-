@@ -306,6 +306,12 @@ private fun ProductEditorDialog(
     var stockQty by remember { mutableStateOf(initial?.stockQuantity?.toString() ?: "10") }
     var videoUrl by remember { mutableStateOf(initial?.videoUrl ?: "") }
 
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) strings.addProduct else strings.editProduct) },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -313,6 +319,7 @@ private fun ProductEditorDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
                 item {
                     Text(strings.productCategoryLabel, style = MaterialTheme.typography.labelLarge)
                     Row(

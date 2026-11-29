@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.QueryStats
@@ -139,25 +138,12 @@ fun AiLeadFinderScreen(
                 text = { Text(if (isArabic) "تحليلات" else "Leads Analytics", maxLines = 1) },
                 modifier = Modifier.testTag("lead_tab_analytics")
             )
-            Tab(
-                selected = selectedTab == 2,
-                onClick = { selectedTab = 2 },
-                icon = { Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                text = { Text(if (isArabic) "خريطة" else "Lead Map", maxLines = 1) },
-                modifier = Modifier.testTag("lead_tab_map")
-            )
         }
 
         when (selectedTab) {
             1 -> LeadsAnalyticsSection(
                 state = state,
                 isArabic = isArabic
-            )
-
-            2 -> LeadMapSection(
-                state = state,
-                isArabic = isArabic,
-                onSavePotentialLead = onSavePotentialLead
             )
 
             else -> LazyColumn(

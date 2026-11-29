@@ -82,13 +82,6 @@ jobs:
       with:
         gradle-version: '9.3.1'
 
-    - name: Configure optional Maps secret
-      env:
-        MAPS_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
-      run: |
-        if [ -n "$MAPS_KEY" ]; then
-          echo "GOOGLE_MAPS_API_KEY=$MAPS_KEY" > .env
-        fi
 
     - name: Run Unit & Robolectric Tests
       run: gradle :app:testDebugUnitTest --no-daemon

@@ -105,7 +105,6 @@ object KasaRoutes {
     const val ROUTE_CRM = "crm"
     const val ROUTE_CASH_VAULT = "cash_vault"
     const val ROUTE_CHAT = "chat"
-    const val ROUTE_MAP = "map"
     const val ROUTE_AI = "ai_assistant"
     const val ROUTE_CASH_FLOW = "cash_flow"
     const val ROUTE_LEAD_FINDER = "lead_finder"
@@ -409,7 +408,6 @@ fun MainAppScaffold(
                                     onNavigateNewSale = { navController.navigate(KasaRoutes.ROUTE_NEW_SALE) },
                                     onNavigateCollections = { navController.navigate(KasaRoutes.ROUTE_COLLECTIONS) },
                                     onNavigateCashVault = { navController.navigate(KasaRoutes.ROUTE_CASH_VAULT) },
-                                    onNavigateMap = { navController.navigate(KasaRoutes.ROUTE_MAP) },
                                     onNavigateChat = { navController.navigate(KasaRoutes.ROUTE_CHAT) },
                                     onNavigateAi = { navController.navigate(KasaRoutes.ROUTE_AI) },
                                     onNavigateCashFlow = { navController.navigate(KasaRoutes.ROUTE_CASH_FLOW) },
@@ -465,9 +463,7 @@ fun MainAppScaffold(
                                     onSendMessage = kasaViewModel::sendChatMessage
                                 )
                             }
-                            composable(KasaRoutes.ROUTE_MAP) {
-                                MapScreen(state = state)
-                            }
+
                             composable(KasaRoutes.ROUTE_AI) {
                                 AiAssistantScreen(
                                     state = state,

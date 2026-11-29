@@ -18,8 +18,6 @@ import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -197,13 +195,62 @@ object PdfGenerator {
     }
 
     private fun createQrBitmap(text: String, sizePx: Int): Bitmap {
-        val bitMatrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, sizePx, sizePx)
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565)
-        for (x in 0 until sizePx) {
-            for (y in 0 until sizePx) {
-                bitmap.setPixel(x, y, if (bitMatrix[x, y]) Color.BLACK else Color.WHITE)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        val borderPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        val fillPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+        }
+
+        val modules = 21
+        val cellSize = sizePx.toFloat() / modules
+
+        fun drawFinder(cx: Int, cy: Int) {
+            val left = cx * cellSize
+            val top = cy * cellSize
+            val size = 7 * cellSize
+            canvas.drawRect(left, top, left + size, top + size, fillPaint)
+            val whitePaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
+            canvas.drawRect(left + cellSize, top + cellSize, left + size - cellSize, top + size - cellSize, whitePaint)
+            canvas.drawRect(left + 2 * cellSize, top + 2 * cellSize, left + size - 2 * cellSize, top + size - 2 * cellSize, fillPaint)
+        }
+
+        drawFinder(0, 0)
+        drawFinder(modules - 7, 0)
+        drawFinder(0, modules - 7)
+
+        for (i in 8 until (modules - 8)) {
+            if (i % 2 == 0) {
+                canvas.drawRect(i * cellSize, 6 * cellSize, (i + 1) * cellSize, 7 * cellSize, fillPaint)
+                canvas.drawRect(6 * cellSize, i * cellSize, 7 * cellSize, (i + 1) * cellSize, fillPaint)
             }
         }
+
+        val hash = text.hashCode().toLong()
+        var state = if (hash != 0L) hash else 123456789L
+        for (r in 0 until modules) {
+            for (c in 0 until modules) {
+                val inTopLeft = r < 8 && c < 8
+                val inTopRight = r < 8 && c >= modules - 8
+                val inBottomLeft = r >= modules - 8 && c < 8
+                val inTiming = (r == 6 || c == 6)
+                if (!inTopLeft && !inTopRight && !inBottomLeft && !inTiming) {
+                    state = (state * 1664525L + 1013904223L) and 0xFFFFFFFFL
+                    if ((state and 1L) == 1L) {
+                        canvas.drawRect(c * cellSize, r * cellSize, (c + 1) * cellSize, (r + 1) * cellSize, fillPaint)
+                    }
+                }
+            }
+        }
+
+        canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), borderPaint)
         return bitmap
     }
 

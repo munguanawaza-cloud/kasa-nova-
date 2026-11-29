@@ -21,7 +21,6 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = "MY_GOOGLE_MAPS_API_KEY"
   }
 
   buildTypes {
@@ -94,11 +93,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
-  implementation(libs.maps.compose)
-  implementation(libs.play.services.maps)
-  implementation(libs.zxing.core)
-  // implementation(libs.retrofit)
+
   testImplementation(platform(libs.androidx.compose.bom))
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

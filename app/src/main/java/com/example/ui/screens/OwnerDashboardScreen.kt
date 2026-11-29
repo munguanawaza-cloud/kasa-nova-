@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonSearch
@@ -92,7 +91,6 @@ fun OwnerDashboardScreen(
     onNavigateNewSale: () -> Unit,
     onNavigateCollections: () -> Unit,
     onNavigateCashVault: () -> Unit,
-    onNavigateMap: () -> Unit,
     onNavigateChat: () -> Unit,
     onNavigateAi: () -> Unit,
     onNavigateCashFlow: () -> Unit = {},
@@ -457,11 +455,11 @@ fun OwnerDashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                     DashboardModuleTile(
-                        title = strings.moduleMapRadar,
-                        icon = Icons.Filled.Map,
+                        title = "Cash on Hand · السيولة (Room)",
+                        icon = Icons.Filled.Payments,
                         accent = UsdEmerald,
-                        tag = "tile_map",
-                        onClick = onNavigateMap,
+                        tag = "tile_cash_flow",
+                        onClick = onNavigateCashFlow,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -496,14 +494,6 @@ fun OwnerDashboardScreen(
                         accent = SovereignGold,
                         tag = "tile_lead_finder",
                         onClick = onNavigateLeadFinder,
-                        modifier = Modifier.weight(1f)
-                    )
-                    DashboardModuleTile(
-                        title = "Cash on Hand · السيولة (Room)",
-                        icon = Icons.Filled.Payments,
-                        accent = UsdEmerald,
-                        tag = "tile_cash_flow",
-                        onClick = onNavigateCashFlow,
                         modifier = Modifier.weight(1f)
                     )
                 }
