@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.CrashReporter
+import com.example.core.configureAppCheck
 import com.example.ui.screens.AppNavigation
 import com.example.ui.theme.KasaNovaTheme
 import java.io.File
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
 
         val crashText = runCatching {

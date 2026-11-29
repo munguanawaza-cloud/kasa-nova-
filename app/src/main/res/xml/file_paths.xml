@@ -4,4 +4,5 @@
     <files-path name="invoices_files" path="invoices/" />
     <cache-path name="db_exports_cache" path="exports/" />
     <files-path name="db_exports_files" path="exports/" />
+    <cache-path name="images" path="images/" />
 </paths>

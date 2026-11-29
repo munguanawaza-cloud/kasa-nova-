@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -101,6 +102,7 @@ fun DashboardScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showCsvExportDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -179,23 +181,43 @@ fun DashboardScreen(
                                     )
                                 }
                             }
-                            TextButton(
-                                onClick = { showExportDialog = true },
-                                modifier = Modifier.testTag("cashflow_export_sqlite_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Storage,
-                                    contentDescription = "Export SQLite",
-                                    tint = UsdEmerald,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "SQLite",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = UsdEmerald,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { showCsvExportDialog = true },
+                                    modifier = Modifier.testTag("cashflow_export_csv_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.TableChart,
+                                        contentDescription = "Export CSV",
+                                        tint = SovereignGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "CSV",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SovereignGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showExportDialog = true },
+                                    modifier = Modifier.testTag("cashflow_export_sqlite_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Storage,
+                                        contentDescription = "Export SQLite",
+                                        tint = UsdEmerald,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "SQLite",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = UsdEmerald,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
 
@@ -377,6 +399,25 @@ fun DashboardScreen(
             initialTarget = KasaSqliteDbTarget.CASH_FLOW,
             isArabic = isArabic,
             onDismiss = { showExportDialog = false },
+            onExported = { message ->
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        )
+    }
+
+    if (showCsvExportDialog) {
+        LedgerCsvExportDialog(
+            transactions = transactions,
+            cashBalanceUsd = cashBalanceUsd,
+            cashBalanceCdf = cashBalanceCdf,
+            totalSalesUsd = totalSalesUsd,
+            totalExpensesUsd = totalExpensesUsd,
+            totalSalesCdf = totalSalesCdf,
+            totalExpensesCdf = totalExpensesCdf,
+            isArabic = isArabic,
+            onDismiss = { showCsvExportDialog = false },
             onExported = { message ->
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar(message)

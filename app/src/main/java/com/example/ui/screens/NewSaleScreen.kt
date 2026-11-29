@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Remove
@@ -33,17 +35,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,16 +67,22 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
+import com.example.scan.ProductRef
+import com.example.scan.ScanReportScreen
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.OverdueCrimson
@@ -85,6 +92,7 @@ import com.example.utils.PdfGenerator
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,7 +110,8 @@ fun NewSaleScreen(
         isGiveawayEntry: Boolean,
         onSuccess: (SaleEntity) -> Unit,
         onError: (String) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onNavigateScanReport: () -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
     val context = LocalContext.current
@@ -120,6 +129,7 @@ fun NewSaleScreen(
     var dueDaysText by remember { mutableStateOf("30") }
     var signaturePath by remember { mutableStateOf("") }
     var showSignatureDialog by remember { mutableStateOf(false) }
+    var showScanDialog by remember { mutableStateOf(false) }
     var isGiveawayEntry by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lastCreatedSale by remember { mutableStateOf(state.lastCreatedSale) }
@@ -144,32 +154,71 @@ fun NewSaleScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text(
-                text = strings.newSaleTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = SovereignGold,
-                fontWeight = FontWeight.Bold
-            )
+            val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = strings.newSaleTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = SovereignGold,
+                    fontWeight = FontWeight.Bold
+                )
+                Button(
+                    onClick = { showScanDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_scan_report_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DocumentScanner,
+                        contentDescription = "تصوير تقرير"
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isArabic) "تصوير تقرير" else "تصوير تقرير · Scan",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         // Customer Dropdown
         item {
-            ExposedDropdownMenuBox(
-                expanded = customerExpanded,
-                onExpandedChange = { customerExpanded = !customerExpanded }
-            ) {
-                OutlinedTextField(
-                    value = selectedCustomer?.name ?: "",
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text(strings.selectCustomer) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = customerExpanded) },
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { customerExpanded = true },
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth()
                         .testTag("sale_customer_dropdown")
-                )
-                ExposedDropdownMenu(
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = strings.selectCustomer,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = selectedCustomer?.name ?: strings.selectCustomer,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ArrowDropDown,
+                            contentDescription = strings.selectCustomer
+                        )
+                    }
+                }
+                DropdownMenu(
                     expanded = customerExpanded,
                     onDismissRequest = { customerExpanded = false }
                 ) {
@@ -188,22 +237,43 @@ fun NewSaleScreen(
 
         // Product Dropdown
         item {
-            ExposedDropdownMenuBox(
-                expanded = productExpanded,
-                onExpandedChange = { productExpanded = !productExpanded }
-            ) {
-                OutlinedTextField(
-                    value = selectedProduct?.let { "${it.name} [${it.category}] (Stock: ${it.stockQuantity})" } ?: "",
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text(strings.selectProduct) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productExpanded) },
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { productExpanded = true },
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth()
                         .testTag("sale_product_dropdown")
-                )
-                ExposedDropdownMenu(
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = strings.selectProduct,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = selectedProduct?.let {
+                                    "${it.name} [${it.category}] (Stock: ${it.stockQuantity})"
+                                } ?: strings.selectProduct,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ArrowDropDown,
+                            contentDescription = strings.selectProduct
+                        )
+                    }
+                }
+                DropdownMenu(
                     expanded = productExpanded,
                     onDismissRequest = { productExpanded = false }
                 ) {
@@ -530,6 +600,71 @@ fun NewSaleScreen(
                 showSignatureDialog = false
             }
         )
+    }
+
+    if (showScanDialog) {
+        val dbProducts = remember(state.products) {
+            state.products.map { ProductRef(it.id, it.name) }
+        }
+        Dialog(
+            onDismissRequest = { showScanDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                ScanReportScreen(
+                    products = dbProducts,
+                    onConfirm = { lines ->
+                        val cust = selectedCustomer ?: state.customers.firstOrNull()
+                        if (cust == null) {
+                            errorMessage = strings.errorSelectCustomerProduct
+                            showScanDialog = false
+                            return@ScanReportScreen
+                        }
+                        errorMessage = null
+                        val dueDays = dueDaysText.toIntOrNull() ?: 30
+                        val failures = mutableListOf<String>()
+                        lines.forEach { line ->
+                            val prod = state.products.find { it.id == line.productId }
+                            if (prod != null) {
+                                val qtyInt = line.qty.roundToInt().coerceAtLeast(1)
+                                val effectiveProd = if (line.price > 0.0) {
+                                    if (currency == CurrencyCode.USD) prod.copy(priceUsd = line.price)
+                                    else prod.copy(priceCdf = line.price)
+                                } else {
+                                    prod
+                                }
+                                val lineTotal = effectiveProd.unitPrice(currency) * qtyInt
+                                val linePaid = if (saleType == SaleType.CASH) {
+                                    lineTotal
+                                } else {
+                                    (paidInputText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, lineTotal)
+                                }
+                                onCreateSale(
+                                    cust,
+                                    effectiveProd,
+                                    qtyInt,
+                                    saleType,
+                                    currency,
+                                    linePaid,
+                                    dueDays,
+                                    signaturePath,
+                                    isGiveawayEntry,
+                                    { created ->
+                                        lastCreatedSale = created
+                                    },
+                                    { err ->
+                                        failures += "${prod.name}: $err"
+                                        errorMessage = failures.joinToString(" · ")
+                                    }
+                                )
+                            }
+                        }
+                        showScanDialog = false
+                    },
+                    onBack = { showScanDialog = false }
+                )
+            }
+        }
     }
 }
 

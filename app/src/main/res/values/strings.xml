@@ -2,10 +2,9 @@
     <string name="app_name">Kasa Nova</string>
     <string name="brand_subtitle">HAMADA GROUP · KOLWEZI OS</string>
     <string name="sign_in_headline">KASA NOVA OS</string>
-    <string name="sign_in_subtitle">Dual-Ledger Command (USD / CDF) · Kolwezi Field Routes · KASA AI</string>
+    <string name="sign_in_subtitle">Dual-Ledger Command (USD / CDF) · Inventory &amp; Receipts · KASA AI</string>
     <string name="sign_in_google">Sign in with Google</string>
     <string name="nav_ledgers">Ledgers</string>
-    <string name="nav_map">Routes Map</string>
     <string name="nav_stock">Stock</string>
     <string name="nav_ai">KASA AI</string>
     <string name="daily_target_title">Daily Net Profit Target</string>

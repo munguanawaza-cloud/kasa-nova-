@@ -21,18 +21,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dataset
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonSearch
-import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,7 +96,9 @@ fun OwnerDashboardScreen(
     onNavigateChat: () -> Unit,
     onNavigateAi: () -> Unit,
     onNavigateCashFlow: () -> Unit = {},
-    onNavigateLeadFinder: () -> Unit = {}
+    onNavigateLeadFinder: () -> Unit = {},
+    onNavigateAuth: () -> Unit = {},
+    onNavigateScanReport: () -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -131,9 +135,9 @@ fun OwnerDashboardScreen(
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        Color(0xEB07291F),
-                                        Color(0xC20B3D2E),
-                                        Color(0x5207291F)
+                                        Color(0xEB0D1714),
+                                        Color(0xC2111D19),
+                                        Color(0x520D1714)
                                     )
                                 )
                             )
@@ -346,7 +350,7 @@ fun OwnerDashboardScreen(
                         modifier = Modifier.testTag("add_expense_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.ReceiptLong,
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                             contentDescription = strings.addExpense,
                             modifier = Modifier.size(18.dp)
                         )
@@ -496,7 +500,27 @@ fun OwnerDashboardScreen(
                         onClick = onNavigateLeadFinder,
                         modifier = Modifier.weight(1f)
                     )
+                    DashboardModuleTile(
+                        title = if (isArabic) "الحساب والمزامنة السحابية" else "Cloud Auth · Sync",
+                        icon = Icons.Filled.VerifiedUser,
+                        accent = UsdEmerald,
+                        tag = "tile_auth",
+                        onClick = onNavigateAuth,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
+                DashboardModuleTile(
+                    title = if (isArabic) {
+                        "مسح فواتير ودفاتر المبيعات بالذكاء (AI Scan)"
+                    } else {
+                        "Scan Rapport Papier · قراءة الفواتير"
+                    },
+                    icon = Icons.Filled.DocumentScanner,
+                    accent = SovereignGold,
+                    tag = "tile_scan_report",
+                    onClick = onNavigateScanReport,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 

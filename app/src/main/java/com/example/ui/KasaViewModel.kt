@@ -21,6 +21,7 @@ import com.example.data.local.SaleType
 import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
+import com.example.scan.Confirmed
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -481,6 +482,97 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "createSale failed", e)
                 onError(e.localizedMessage ?: "Sale blocked")
+            }
+        }
+    }
+
+    fun recordScannedSales(
+        confirmed: List<Confirmed>,
+        currency: String,
+        customerId: Long?,
+        onDone: (recordedCount: Int, errors: List<String>) -> Unit
+    ) {
+        if (confirmed.isEmpty()) {
+            onDone(0, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val (recordedCount, errors) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val stateSnap = _uiState.value
+                    var targetCustomer = stateSnap.customers.find { it.id == customerId }
+                        ?: stateSnap.customers.firstOrNull()
+                    if (targetCustomer == null) {
+                        val fallbackId = repository.saveCustomer(
+                            CustomerEntity(
+                                name = "Client Comptoir",
+                                phone = "",
+                                address = "Kolwezi",
+                                source = CustomerSource.REFERRAL
+                            )
+                        )
+                        targetCustomer = repository.getCustomerById(fallbackId)
+                    }
+                    if (targetCustomer == null) {
+                        return@withContext 0 to listOf("Aucun client disponible")
+                    }
+
+                    var count = 0
+                    val failures = mutableListOf<String>()
+                    for (item in confirmed) {
+                        val product = stateSnap.products.find { it.id == item.productId }
+                        if (product == null) {
+                            failures += "Produit #${item.productId} introuvable"
+                            continue
+                        }
+                        val qtyInt = kotlin.math.round(item.qty).toInt().coerceAtLeast(1)
+                        val effectiveProduct = if (item.price > 0.0) {
+                            if (currency == CurrencyCode.USD) product.copy(priceUsd = item.price)
+                            else product.copy(priceCdf = item.price)
+                        } else {
+                            product
+                        }
+                        val res = repository.createSale(
+                            customer = targetCustomer,
+                            product = effectiveProduct,
+                            quantity = qtyInt,
+                            saleType = SaleType.CASH,
+                            currency = currency,
+                            paidAmountInput = effectiveProduct.unitPrice(currency) * qtyInt
+                        )
+                        res.fold(
+                            onSuccess = { sale ->
+                                count++
+                                _uiState.update { it.copy(lastCreatedSale = sale) }
+                            },
+                            onFailure = { err ->
+                                failures += "${product.name}: ${err.localizedMessage ?: "Erreur"}"
+                            }
+                        )
+                    }
+                    count to failures
+                }
+
+                val isArabic = _uiState.value.language == AppLanguage.AR
+                if (recordedCount > 0) {
+                    val toast = if (isArabic) {
+                        "تم تسجيل $recordedCount عمليات بيع من الفاتورة ($currency)"
+                    } else {
+                        "$recordedCount ventes enregistrées depuis le rapport ($currency)"
+                    }
+                    _uiState.update { it.copy(greenToastMessage = toast) }
+                }
+                if (errors.isNotEmpty()) {
+                    showBanner(errors.joinToString(" · "))
+                }
+                onDone(recordedCount, errors)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "recordScannedSales failed", e)
+                val msg = e.localizedMessage ?: "Scan save error"
+                showBanner(msg)
+                onDone(0, listOf(msg))
             }
         }
     }

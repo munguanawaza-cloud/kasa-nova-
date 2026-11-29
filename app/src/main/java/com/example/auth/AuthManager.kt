@@ -27,7 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,8 +66,11 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.core.CrashReporter
+import com.example.ui.AppLanguage
+import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.CopperGold
+import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.UsdEmerald
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -271,6 +275,8 @@ fun AuthScreen(
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
+    val strings = LocalKasaStrings.current
+    val isArabic = strings.navHome == AppLanguage.AR.let { "الرئيسية" }
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) {
         runCatching { CredentialManager.create(context) }.getOrNull()
@@ -286,6 +292,7 @@ fun AuthScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .testTag("auth_screen_root")
     ) {
         Column(
             modifier = Modifier
@@ -299,7 +306,7 @@ fun AuthScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(156.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .border(
                         width = 1.dp,
@@ -380,6 +387,7 @@ fun AuthScreen(
                         MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
                         RoundedCornerShape(20.dp)
                     )
+                    .testTag("auth_pillars_card")
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -388,21 +396,60 @@ fun AuthScreen(
                     PillarRow(
                         icon = Icons.Default.AccountBalanceWallet,
                         tint = UsdEmerald,
-                        title = "Isolated USD & CDF Books",
-                        detail = "Tracks $50 USD daily net profit target separately from CDF operations. Promises excluded."
+                        title = if (isArabic) "دفاتر USD و CDF منفصلة" else "Isolated USD & CDF Books",
+                        detail = if (isArabic) {
+                            "تتبع هدف الربح اليومي 50 دولاراً بشكل منفصل عن عمليات CDF."
+                        } else {
+                            "Tracks $50 USD daily net profit target separately from CDF operations. Promises excluded."
+                        }
                     )
                     PillarRow(
-                        icon = Icons.Default.Map,
+                        icon = Icons.Default.Inventory2,
                         tint = CdfCobalt,
-                        title = "Kolwezi Field Routes (Google Maps)",
-                        detail = "Pin overdue shops across Manika, Dilala & Musompo for priority collections."
+                        title = if (isArabic) "المخزون والعملاء والفواتير" else "Inventory, CRM & PDF Receipts",
+                        detail = if (isArabic) {
+                            "إدارة مخزون المستودع ونقاط الولاء وإيصالات PDF في كولويزي بدون إنترنت."
+                        } else {
+                            "Manage warehouse stock, customer loyalty, and offline PDF invoices across Kolwezi."
+                        }
                     )
                     PillarRow(
                         icon = Icons.Default.AutoAwesome,
                         tint = CopperGold,
-                        title = "KASA AI Bilingual Advisor (FR / AR)",
-                        detail = "Read-only Gemini analysis for stock, collections & FR/AR sales offers."
+                        title = if (isArabic) "المستشار الذكي KASA AI (AR / FR)" else "KASA AI Bilingual Advisor (FR / AR)",
+                        detail = if (isArabic) {
+                            "تحليل Gemini للقراءة فقط للمخزون والتحصيلات وعروض المبيعات."
+                        } else {
+                            "Read-only Gemini analysis for stock, collections & FR/AR sales offers."
+                        }
                     )
+                }
+            }
+
+            if (!showGoogleSignIn) {
+                Surface(
+                    color = PromiseAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_local_status_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = null,
+                            tint = PromiseAmber
+                        )
+                        Text(
+                            text = strings.modeLocalOnlyDetail,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
                 }
             }
 
@@ -486,7 +533,7 @@ fun AuthScreen(
                     .testTag("continue_offline_button")
             ) {
                 Text(
-                    text = "Continue Offline (Local Room)",
+                    text = if (isArabic) "متابعة بالوضع المحلي (Room)" else "Continue Offline (Local Room)",
                     style = MaterialTheme.typography.labelLarge
                 )
             }

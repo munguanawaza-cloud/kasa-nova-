@@ -79,10 +79,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.auth.AuthScreen
 import com.example.auth.hasGoogleSignInConfig
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.safeAuthStateFlow
 import com.example.auth.signOutUser
+import com.example.data.local.CurrencyCode
+import com.example.scan.ProductRef
+import com.example.scan.ScanReportScreen
 import com.example.ui.AppLanguage
 import com.example.ui.ArabicStrings
 import com.example.ui.FrenchStrings
@@ -108,6 +112,8 @@ object KasaRoutes {
     const val ROUTE_AI = "ai_assistant"
     const val ROUTE_CASH_FLOW = "cash_flow"
     const val ROUTE_LEAD_FINDER = "lead_finder"
+    const val ROUTE_AUTH = "auth"
+    const val ROUTE_SCAN_REPORT = "scan_report"
 }
 
 @Composable
@@ -411,7 +417,9 @@ fun MainAppScaffold(
                                     onNavigateChat = { navController.navigate(KasaRoutes.ROUTE_CHAT) },
                                     onNavigateAi = { navController.navigate(KasaRoutes.ROUTE_AI) },
                                     onNavigateCashFlow = { navController.navigate(KasaRoutes.ROUTE_CASH_FLOW) },
-                                    onNavigateLeadFinder = { navController.navigate(KasaRoutes.ROUTE_LEAD_FINDER) }
+                                    onNavigateLeadFinder = { navController.navigate(KasaRoutes.ROUTE_LEAD_FINDER) },
+                                    onNavigateAuth = { navController.navigate(KasaRoutes.ROUTE_AUTH) },
+                                    onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) }
                                 )
                             }
                             composable(KasaRoutes.ROUTE_CASH_FLOW) {
@@ -428,7 +436,8 @@ fun MainAppScaffold(
                             composable(KasaRoutes.ROUTE_NEW_SALE) {
                                 NewSaleScreen(
                                     state = state,
-                                    onCreateSale = kasaViewModel::createSale
+                                    onCreateSale = kasaViewModel::createSale,
+                                    onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) }
                                 )
                             }
                             composable(KasaRoutes.ROUTE_INVENTORY) {
@@ -470,6 +479,37 @@ fun MainAppScaffold(
                                     onAnalyzeToday = kasaViewModel::analyzeTodayWithAi,
                                     onRunQuickAction = kasaViewModel::runAiQuickAction,
                                     onAskAi = kasaViewModel::askAi
+                                )
+                            }
+                            composable(KasaRoutes.ROUTE_AUTH) {
+                                AuthScreen(
+                                    onAuthSuccess = {
+                                        kasaViewModel.refreshAfterSignIn()
+                                        navController.popBackStack(
+                                            KasaRoutes.ROUTE_DASHBOARD,
+                                            inclusive = false
+                                        )
+                                    }
+                                )
+                            }
+                            composable(KasaRoutes.ROUTE_SCAN_REPORT) {
+                                val productRefs = remember(state.products) {
+                                    state.products.map { ProductRef(it.id, it.name) }
+                                }
+                                ScanReportScreen(
+                                    products = productRefs,
+                                    onConfirm = { confirmed ->
+                                        kasaViewModel.recordScannedSales(
+                                            confirmed = confirmed,
+                                            currency = CurrencyCode.USD,
+                                            customerId = state.customers.firstOrNull()?.id
+                                        ) { recordedCount, _ ->
+                                            if (recordedCount > 0) {
+                                                navController.popBackStack()
+                                            }
+                                        }
+                                    },
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
                         }

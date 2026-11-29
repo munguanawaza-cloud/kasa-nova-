@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -27,6 +28,13 @@ import com.example.data.local.SaleType
 import com.example.data.local.SyncStatus
 import com.example.data.local.TransactionType
 import com.example.data.sync.FirebaseSyncManager
+import com.example.scan.ProductRef
+import com.example.scan.Scanner
+import com.example.utils.LedgerCsvExporter
+import androidx.core.content.FileProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -55,13 +63,13 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `missing default_web_client_id disables google sign in safely`() {
+  fun `default_web_client_id enables google sign in safely when provisioned`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    assertFalse(hasGoogleSignInConfig(context))
+    assertTrue(hasGoogleSignInConfig(context))
   }
 
   @Test
-  fun `mainActivity launches directly to dashboard and navigates without crash`() {
+  fun `mainActivity launches directly to dashboard and navigates all routes without crash`() {
     assertNotNull(composeRule.activity)
     composeRule.onNodeWithTag("sync_mode_indicator")
       .assertIsDisplayed()
@@ -72,21 +80,81 @@ class ExampleRobolectricTest {
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sync_cloud_button"))
     composeRule.onNodeWithTag("sync_cloud_button").assertIsDisplayed()
 
+    // 1. Cash Flow Ledger + CSV export dialog
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_cash_flow"))
     composeRule.onNodeWithTag("tile_cash_flow").performClick()
     composeRule.onNodeWithTag("cash_on_hand_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("cashflow_export_csv_button").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("ledger_csv_save_device_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("ledger_csv_share_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("ledger_csv_close_button").performClick()
 
+    // 2. New Sale + Box/OutlinedButton/DropdownMenu + full-screen ScanReport Dialog
     composeRule.onNodeWithTag("top_back_button").performClick()
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_new_sale"))
     composeRule.onNodeWithTag("tile_new_sale").performClick()
-    composeRule.onNodeWithTag("sale_customer_dropdown").assertIsDisplayed()
-    composeRule.onNodeWithTag("sale_product_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("open_scan_report_button").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("scan_report_screen").assertIsDisplayed()
+    composeRule.onNodeWithTag("scan_back_button").performClick()
+    composeRule.onNodeWithTag("sale_customer_dropdown").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("sale_product_dropdown").assertIsDisplayed().performClick()
 
+    // 3. Inventory management
+    composeRule.onNodeWithTag("top_back_button").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_inventory"))
+    composeRule.onNodeWithTag("tile_inventory").performClick()
+    composeRule.onNodeWithTag("add_product_fab").assertIsDisplayed()
+
+    // 4. CRM
+    composeRule.onNodeWithTag("top_back_button").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_crm"))
+    composeRule.onNodeWithTag("tile_crm").performClick()
+    composeRule.onNodeWithTag("crm_search_input").assertIsDisplayed()
+
+    // 5. Chat
+    composeRule.onNodeWithTag("top_back_button").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_chat"))
+    composeRule.onNodeWithTag("tile_chat").performClick()
+    composeRule.onNodeWithTag("chat_message_input").assertIsDisplayed()
+
+    // 6. AI Advisor
+    composeRule.onNodeWithTag("top_back_button").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_ai"))
+    composeRule.onNodeWithTag("tile_ai").performClick()
+    composeRule.onNodeWithTag("ai_analyze_today_button").assertIsDisplayed()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("ai_empty_state_card"))
+    composeRule.onNodeWithTag("ai_empty_state_card").assertIsDisplayed()
+
+    // 7. Lead Finder & Analytics
     composeRule.onNodeWithTag("top_back_button").performClick()
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_lead_finder"))
     composeRule.onNodeWithTag("tile_lead_finder").performClick()
     composeRule.onNodeWithTag("lead_tab_analytics").performClick()
     composeRule.onNodeWithTag("leads_analytics_dashboard").assertIsDisplayed()
+
+    // 8. Auth Screen UI + Continue Offline
+    composeRule.onNodeWithTag("top_back_button").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_auth"))
+    composeRule.onNodeWithTag("tile_auth").performClick()
+    composeRule.onNodeWithTag("auth_screen_root").assertIsDisplayed()
+    composeRule.onNodeWithTag("auth_pillars_card").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("continue_offline_button").performScrollTo().performClick()
+    composeRule.onNodeWithTag("sync_mode_indicator").assertIsDisplayed()
+
+    // 8b. Scan Paper Report screen UI
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_scan_report"))
+    composeRule.onNodeWithTag("tile_scan_report").performClick()
+    composeRule.onNodeWithTag("scan_report_screen").assertIsDisplayed()
+    composeRule.onNodeWithTag("scan_camera_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("scan_gallery_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("top_back_button").performClick()
+
+    // 9. Switch to Arabic RTL and verify local-only pill label
+    composeRule.onNodeWithTag("toggle_language_button").performClick()
+    composeRule.onNodeWithTag("sync_mode_indicator")
+      .assertIsDisplayed()
+      .assertTextContains("محلي فقط", substring = true)
   }
 
   @Test
@@ -141,6 +209,45 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `dual currency transactionDao keeps usd and cdf ledgers strictly separated`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val appDb = com.example.data.local.AppDatabase.getDatabase(context)
+    val dao = appDb.transactionDao()
+
+    dao.insertTransaction(
+      com.example.data.local.TransactionEntity(
+        type = TransactionType.SALE,
+        amount = 100.0,
+        currency = CurrencyType.USD,
+        paymentChannel = PaymentChannel.CASH_USD,
+        customerName = "Client USD"
+      )
+    )
+    dao.insertTransaction(
+      com.example.data.local.TransactionEntity(
+        type = TransactionType.EXPENSE,
+        amount = 25.0,
+        currency = CurrencyType.USD,
+        paymentChannel = PaymentChannel.CASH_USD,
+        description = "Transport"
+      )
+    )
+    dao.insertTransaction(
+      com.example.data.local.TransactionEntity(
+        type = TransactionType.COLLECTION,
+        amount = 50000.0,
+        currency = CurrencyType.CDF,
+        paymentChannel = PaymentChannel.MOBILE_MONEY,
+        customerName = "Client CDF"
+      )
+    )
+
+    assertEquals(75.0, dao.getCashBalanceUSD().first() ?: 0.0, 0.01)
+    assertEquals(50000.0, dao.getCashBalanceCDF().first() ?: 0.0, 0.01)
+    assertEquals(50000.0, dao.getTotalCollectionsCDF().first() ?: 0.0, 0.01)
+  }
+
+  @Test
   fun `crashReporter initializes and handles non fatal errors safely without crashing`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     CrashReporter.init(context)
@@ -168,5 +275,86 @@ class ExampleRobolectricTest {
     } finally {
       crashFile.delete()
     }
+  }
+
+  @Test
+  fun `scanner normalizes arabic digits and matches catalog products accurately`() {
+    assertEquals("125٫50", Scanner.digits("١٢٥٫٥٠"))
+    assertEquals(125.5, Scanner.num("١٢٥٫٥")!!, 0.01)
+    assertEquals("الخلاط الكهربائي", Scanner.norm("الخلاط الكهربائي!"))
+
+    val products = listOf(
+      ProductRef(1L, "Mixeur Électrique Pro 2L"),
+      ProductRef(2L, "خلاط كهربائي برو"),
+      ProductRef(3L, "Fer Vapeur Maison")
+    )
+    val items = JSONArray().apply {
+      put(JSONObject().apply {
+        put("name", "الخلاط الكهربائي برو")
+        put("qty", "٣")
+        put("price", "٤٥")
+      })
+    }
+    val matched = Scanner.matchItems(items, products)
+    assertEquals(1, matched.size)
+    assertEquals(2L, matched.first().pid)
+    assertEquals("3", matched.first().qty)
+    assertEquals("45", matched.first().price)
+  }
+
+  @Test
+  fun `fileProvider resolves images cache path for scan camera capture`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val dir = File(context.cacheDir, "images").apply { mkdirs() }
+    val photoFile = File(dir, "rep_test.jpg").apply { writeText("img") }
+    try {
+      val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+      assertNotNull(uri)
+      assertTrue(uri.toString().contains("images"))
+    } finally {
+      photoFile.delete()
+    }
+  }
+
+  @Test
+  fun `ledgerCsvExporter formats hamada group dual currency accounting csv with escaping`() {
+    val transactions = listOf(
+      com.example.data.local.TransactionEntity(
+        id = 1L,
+        type = TransactionType.SALE,
+        amount = 150.0,
+        currency = CurrencyType.USD,
+        paymentChannel = PaymentChannel.CASH_USD,
+        customerName = "Dépôt \"Mwamba\", Kolwezi",
+        description = "Mixeur Pro",
+        timestamp = 1700000000000L,
+        syncStatus = SyncStatus.PENDING
+      ),
+      com.example.data.local.TransactionEntity(
+        id = 2L,
+        type = TransactionType.EXPENSE,
+        amount = 25000.0,
+        currency = CurrencyType.CDF,
+        paymentChannel = PaymentChannel.CASH_CDF,
+        customerName = null,
+        description = "Transport",
+        timestamp = 1700000100000L,
+        syncStatus = SyncStatus.SYNCED
+      )
+    )
+    val csv = LedgerCsvExporter.buildLedgerCsvContent(
+      transactions = transactions,
+      cashBalanceUsd = 150.0,
+      cashBalanceCdf = -25000.0,
+      totalSalesUsd = 150.0,
+      totalExpensesUsd = 0.0,
+      totalSalesCdf = 0.0,
+      totalExpensesCdf = 25000.0
+    )
+    assertTrue(csv.startsWith("\uFEFF"))
+    assertTrue(csv.contains("HAMADA GROUP - KASA NOVA ACCOUNTING LEDGER REPORT"))
+    assertTrue(csv.contains("USD Cash on Hand,150.00,USD"))
+    assertTrue(csv.contains("CDF Total Expenses,25000,CDF"))
+    assertTrue(csv.contains("\"Dépôt \"\"Mwamba\"\", Kolwezi\""))
   }
 }

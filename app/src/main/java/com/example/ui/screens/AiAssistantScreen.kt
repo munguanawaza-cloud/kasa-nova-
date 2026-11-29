@@ -75,6 +75,7 @@ fun AiAssistantScreen(
 ) {
     val strings = LocalKasaStrings.current
     val context = LocalContext.current
+    val isArabic = strings.navHome == "الرئيسية"
     var promptText by remember { mutableStateOf("") }
     var selectedPromoProduct by remember(state.products) {
         mutableStateOf(state.products.firstOrNull())
@@ -83,221 +84,287 @@ fun AiAssistantScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text(
-            text = strings.aiTitle,
-            style = MaterialTheme.typography.headlineMedium,
-            color = SovereignGold,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = strings.aiSubtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = strings.aiReadOnlyRule,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Quick AI Tools Carousel (4 specialized capabilities)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AssistChip(
-                onClick = { onRunQuickAction(AiQuickAction.DAILY_TARGET_LIQUIDITY, null) },
-                enabled = !state.isAiGenerating,
-                label = { Text(strings.aiModeDailyTarget) },
-                leadingIcon = {
-                    Icon(
-                        Icons.AutoMirrored.Filled.TrendingUp,
-                        contentDescription = strings.aiModeDailyTarget,
-                        tint = SovereignGold
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                modifier = Modifier.testTag("ai_chip_daily_target")
-            )
-            AssistChip(
-                onClick = { onRunQuickAction(AiQuickAction.COLLECTIONS_PRIORITY, null) },
-                enabled = !state.isAiGenerating,
-                label = { Text(strings.aiModeCollectionsPlan) },
-                leadingIcon = {
-                    Icon(
-                        Icons.Filled.Payments,
-                        contentDescription = strings.aiModeCollectionsPlan,
-                        tint = UsdEmerald
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                modifier = Modifier.testTag("ai_chip_collections")
-            )
-            AssistChip(
-                onClick = { onRunQuickAction(AiQuickAction.SALES_OFFER_COMPOSER, selectedPromoProduct) },
-                enabled = !state.isAiGenerating,
-                label = { Text(strings.aiModeSalesOffer) },
-                leadingIcon = {
-                    Icon(
-                        Icons.Filled.Campaign,
-                        contentDescription = strings.aiModeSalesOffer,
-                        tint = SovereignGold
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                modifier = Modifier.testTag("ai_chip_sales_offer")
-            )
-            AssistChip(
-                onClick = { onRunQuickAction(AiQuickAction.RESTOCK_ADVISOR, null) },
-                enabled = !state.isAiGenerating,
-                label = { Text(strings.aiModeRestock) },
-                leadingIcon = {
-                    Icon(
-                        Icons.Filled.Inventory2,
-                        contentDescription = strings.aiModeRestock,
-                        tint = OverdueCrimson
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                modifier = Modifier.testTag("ai_chip_restock")
-            )
-        }
-
-        if (state.products.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                state.products.take(6).forEach { prod ->
-                    FilterChip(
-                        selected = selectedPromoProduct?.id == prod.id,
-                        onClick = { selectedPromoProduct = prod },
-                        label = { Text(prod.name, maxLines = 1) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SovereignGoldContainer,
-                            selectedLabelColor = SovereignGold
-                        )
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Button(
-            onClick = onAnalyzeToday,
-            enabled = !state.isAiGenerating,
-            colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("ai_analyze_today_button")
-        ) {
-            if (state.isAiGenerating) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-            } else {
-                Icon(Icons.Filled.AutoAwesome, contentDescription = strings.aiAnalyzeToday)
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(strings.aiAnalyzeToday, fontWeight = FontWeight.Bold)
-        }
-
-        if (state.aiError != null) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(OverdueCrimsonContainer)
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Filled.WifiOff, contentDescription = strings.aiOfflineError, tint = OverdueCrimson)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = state.aiError,
-                    color = OverdueCrimson,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(vertical = 6.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(state.aiMessages, key = { it.id }) { bubble ->
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (bubble.fromUser) SovereignGoldContainer else MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
+            item {
+                Column {
+                    Text(
+                        text = strings.aiTitle,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = SovereignGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = strings.aiSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = if (bubble.fromUser) "Owner" else "KASA NOVA AI",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SovereignGold,
-                            fontWeight = FontWeight.Bold
+                    Text(
+                        text = strings.aiReadOnlyRule,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+
+            // Quick AI Tools Carousel (4 specialized capabilities)
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AssistChip(
+                        onClick = { onRunQuickAction(AiQuickAction.DAILY_TARGET_LIQUIDITY, null) },
+                        enabled = !state.isAiGenerating,
+                        label = { Text(strings.aiModeDailyTarget) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.TrendingUp,
+                                contentDescription = strings.aiModeDailyTarget,
+                                tint = SovereignGold
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier.testTag("ai_chip_daily_target")
+                    )
+                    AssistChip(
+                        onClick = { onRunQuickAction(AiQuickAction.COLLECTIONS_PRIORITY, null) },
+                        enabled = !state.isAiGenerating,
+                        label = { Text(strings.aiModeCollectionsPlan) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Payments,
+                                contentDescription = strings.aiModeCollectionsPlan,
+                                tint = UsdEmerald
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier.testTag("ai_chip_collections")
+                    )
+                    AssistChip(
+                        onClick = { onRunQuickAction(AiQuickAction.SALES_OFFER_COMPOSER, selectedPromoProduct) },
+                        enabled = !state.isAiGenerating,
+                        label = { Text(strings.aiModeSalesOffer) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Campaign,
+                                contentDescription = strings.aiModeSalesOffer,
+                                tint = SovereignGold
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier.testTag("ai_chip_sales_offer")
+                    )
+                    AssistChip(
+                        onClick = { onRunQuickAction(AiQuickAction.RESTOCK_ADVISOR, null) },
+                        enabled = !state.isAiGenerating,
+                        label = { Text(strings.aiModeRestock) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Inventory2,
+                                contentDescription = strings.aiModeRestock,
+                                tint = OverdueCrimson
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier.testTag("ai_chip_restock")
+                    )
+                }
+            }
+
+            if (state.products.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.products.take(6).forEach { prod ->
+                            FilterChip(
+                                selected = selectedPromoProduct?.id == prod.id,
+                                onClick = { selectedPromoProduct = prod },
+                                label = { Text(prod.name, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SovereignGoldContainer,
+                                    selectedLabelColor = SovereignGold
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Button(
+                    onClick = onAnalyzeToday,
+                    enabled = !state.isAiGenerating,
+                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ai_analyze_today_button")
+                ) {
+                    if (state.isAiGenerating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                    } else {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = strings.aiAnalyzeToday)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.aiAnalyzeToday, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (state.aiError != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OverdueCrimsonContainer)
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.WifiOff, contentDescription = strings.aiOfflineError, tint = OverdueCrimson)
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = bubble.text.ifBlank { "..." },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = state.aiError,
+                            color = OverdueCrimson,
+                            style = MaterialTheme.typography.bodyMedium
                         )
-                        if (!bubble.fromUser && bubble.text.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    openWhatsAppMessage(context, "+243 992 120 772", bubble.text)
-                                },
-                                modifier = Modifier.testTag("ai_share_wa_${bubble.id}")
+                    }
+                }
+            }
+            if (state.aiMessages.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_empty_state_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    Icons.Filled.Share,
-                                    contentDescription = strings.aiShareWhatsApp,
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = SovereignGold
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.aiShareWhatsApp)
+                                Text(
+                                    text = if (isArabic) {
+                                        "المستشار المالي الذكي (Room → Gemini)"
+                                    } else {
+                                        "Conseiller IA Kasa Nova (Room → Gemini)"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SovereignGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = if (isArabic) {
+                                    "يقرأ بيانات دفاتر USD و CDF المنفصلة والمخزون والأقساط لتقديم خطة عمل فورية دون تعديل الأرصدة."
+                                } else {
+                                    "Analyse vos livres USD/CDF séparés, le stock bas et les échéances sans jamais modifier vos soldes."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (isArabic) {
+                                    "اختر أحد الأزرار السريعة أعلاه أو اكتب سؤالك بالأسفل."
+                                } else {
+                                    "Utilisez les raccourcis ci-dessus ou posez une question ci-dessous."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UsdEmerald
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(state.aiMessages, key = { it.id }) { bubble ->
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (bubble.fromUser) SovereignGoldContainer else MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = if (bubble.fromUser) {
+                                    if (isArabic) "المالك" else "Patron"
+                                } else {
+                                    "KASA NOVA AI"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SovereignGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = bubble.text.ifBlank { "..." },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (!bubble.fromUser && bubble.text.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        openWhatsAppMessage(context, "+243 992 120 772", bubble.text)
+                                    },
+                                    modifier = Modifier.testTag("ai_share_wa_${bubble.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Share,
+                                        contentDescription = strings.aiShareWhatsApp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.aiShareWhatsApp)
+                                }
                             }
                         }
                     }
