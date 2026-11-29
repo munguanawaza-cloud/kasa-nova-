@@ -53,10 +53,10 @@ class KasaOfflineRepository(
         currency: String,
         agentName: String,
         note: String
-    ): Result<CashDropRecord> = syncManager.createCashDrop(amount, currency, agentName, note)
+    ): Result<com.example.data.sync.CashDropCreationResult> = syncManager.createCashDrop(amount, currency, agentName, note)
 
-    suspend fun confirmCashDropWithOtp(drop: CashDropRecord, enteredOtp: String): Result<Unit> =
-        syncManager.confirmCashDropWithOtp(drop, enteredOtp)
+    suspend fun confirmCashDropWithOtp(dropId: String, enteredOtp: String): Result<Unit> =
+        syncManager.confirmCashDropWithOtp(dropId, enteredOtp)
 
     suspend fun sendChatMessage(senderRole: String, senderName: String, text: String): Result<Unit> {
         val cleanText = text.trim()

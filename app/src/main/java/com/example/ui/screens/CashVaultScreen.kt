@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,20 +41,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import com.example.data.local.CurrencyCode
 import com.example.data.sync.CashDropRecord
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
+import com.example.ui.theme.OverdueCrimson
 import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.PromiseAmberContainer
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.SovereignGoldContainer
 import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldContainer
+import com.example.utils.BiometricHelper
 import com.example.utils.TimeUtils
 
 @Composable
@@ -60,7 +68,10 @@ fun CashVaultScreen(
     onCreateCashDrop: (amount: Double, currency: String, agentName: String, note: String) -> Unit,
     onConfirmCashDropOtp: (drop: CashDropRecord, enteredOtp: String) -> Unit
 ) {
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val strings = LocalKasaStrings.current
+
     var amountText by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf(CurrencyCode.USD) }
     var agentName by remember { mutableStateOf("Agent Kolwezi") }
@@ -81,7 +92,7 @@ fun CashVaultScreen(
             )
         }
 
-        // Agent Cash Drop Form -> Generates 4-digit OTP
+        // Agent Cash Drop Form -> Requires BiometricPrompt before submission
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(
@@ -127,9 +138,25 @@ fun CashVaultScreen(
                         onClick = {
                             val amt = amountText.toDoubleOrNull() ?: 0.0
                             if (amt > 0.0) {
-                                onCreateCashDrop(amt, currency, agentName, note)
-                                amountText = ""
-                                note = ""
+                                if (activity != null) {
+                                    BiometricHelper.authenticate(
+                                        activity = activity,
+                                        title = "Création du versement",
+                                        subtitle = "Confirmez votre identité biométrique pour générer le dépôt",
+                                        onSuccess = {
+                                            onCreateCashDrop(amt, currency, agentName, note)
+                                            amountText = ""
+                                            note = ""
+                                        },
+                                        onError = { error ->
+                                            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                } else {
+                                    onCreateCashDrop(amt, currency, agentName, note)
+                                    amountText = ""
+                                    note = ""
+                                }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
@@ -138,7 +165,7 @@ fun CashVaultScreen(
                             .height(50.dp)
                             .testTag("submit_cash_drop_button")
                     ) {
-                        Icon(Icons.Filled.Lock, contentDescription = strings.submitCashDrop)
+                        Icon(Icons.Filled.Fingerprint, contentDescription = strings.submitCashDrop)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(strings.submitCashDrop, fontWeight = FontWeight.Bold)
                     }
@@ -146,8 +173,8 @@ fun CashVaultScreen(
             }
         }
 
-        // Generated Secret OTP Card (for Agent to hand to Owner)
-        state.latestCashDropOtp?.let { latest ->
+        // Generated Secret OTP Card (Temporarily shown to Agent from server function response)
+        state.latestCashDropPlainOtp?.let { plainOtp ->
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SovereignGoldContainer),
@@ -166,14 +193,15 @@ fun CashVaultScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = latest.otp,
+                            text = plainOtp,
                             style = MaterialTheme.typography.displayLarge,
                             color = SovereignGold,
+                            fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${latest.agentName} · ${formatCurrency(latest.amount, latest.currency)}",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Code secret temporaire à transmettre au propriétaire (Expire dans 5 min)",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
@@ -181,9 +209,13 @@ fun CashVaultScreen(
             }
         }
 
-        // Firestore Cash Drops List (Pending OTP confirmation + Completed)
+        // Firestore Cash Drops List (Pending OTP confirmation + Confirmed / Locked)
         items(state.cashDrops, key = { it.id }) { drop ->
-            val isPending = drop.status == "PENDING"
+            val status = drop.status.lowercase()
+            val isPending = status == "pending"
+            val isConfirmed = status == "confirmed" || status == "completed"
+            val isLocked = status == "locked"
+            val isExpired = status == "expired"
             val enteredOtp = otpInputs[drop.id] ?: ""
 
             Card(
@@ -214,16 +246,34 @@ fun CashVaultScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        val badgeColor = when {
+                            isConfirmed -> UsdEmerald
+                            isLocked || isExpired -> OverdueCrimson
+                            else -> PromiseAmber
+                        }
+                        val badgeBg = when {
+                            isConfirmed -> UsdEmeraldContainer
+                            isLocked || isExpired -> MaterialTheme.colorScheme.errorContainer
+                            else -> PromiseAmberContainer
+                        }
+                        val statusLabel = when {
+                            isConfirmed -> strings.statusCompleted
+                            isLocked -> "VERROUILLÉ (5 échecs)"
+                            isExpired -> "EXPIRÉ"
+                            else -> strings.statusPending
+                        }
+
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (isPending) PromiseAmberContainer else UsdEmeraldContainer)
+                                .background(badgeBg)
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = if (isPending) strings.statusPending else strings.statusCompleted,
+                                text = statusLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isPending) PromiseAmber else UsdEmerald,
+                                color = badgeColor,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -231,6 +281,14 @@ fun CashVaultScreen(
 
                     if (drop.note.isNotBlank()) {
                         Text(drop.note, style = MaterialTheme.typography.bodyMedium)
+                    }
+
+                    if (drop.attempts > 0 && isPending) {
+                        Text(
+                            text = "Tentatives : ${drop.attempts} / 5",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PromiseAmber
+                        )
                     }
 
                     if (isPending) {
@@ -241,7 +299,7 @@ fun CashVaultScreen(
                         ) {
                             OutlinedTextField(
                                 value = enteredOtp,
-                                onValueChange = { if (it.length <= 4) otpInputs[drop.id] = it },
+                                onValueChange = { if (it.length <= 6) otpInputs[drop.id] = it },
                                 label = { Text(strings.enterOtpPlaceholder) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
@@ -250,14 +308,36 @@ fun CashVaultScreen(
                                     .testTag("vault_otp_input_${drop.id}")
                             )
                             Button(
-                                onClick = { onConfirmCashDropOtp(drop, enteredOtp) },
+                                onClick = {
+                                    if (enteredOtp.length == 6) {
+                                        if (activity != null) {
+                                            BiometricHelper.authenticate(
+                                                activity = activity,
+                                                title = "Confirmation du versement",
+                                                subtitle = "Confirmez votre identité de propriétaire pour valider l'encaissement",
+                                                onSuccess = {
+                                                    onConfirmCashDropOtp(drop, enteredOtp)
+                                                },
+                                                onError = { error ->
+                                                    Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        } else {
+                                            onConfirmCashDropOtp(drop, enteredOtp)
+                                        }
+                                    } else {
+                                        Toast.makeText(context, "Code à 6 chiffres requis", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
                                 modifier = Modifier.testTag("vault_otp_confirm_${drop.id}")
                             ) {
+                                Icon(Icons.Filled.Fingerprint, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(strings.confirmOtpButton)
                             }
                         }
-                    } else {
+                    } else if (isConfirmed) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 Icons.Filled.CheckCircle,
@@ -268,6 +348,20 @@ fun CashVaultScreen(
                             Text(
                                 text = strings.statusCompleted,
                                 color = UsdEmerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else if (isLocked) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.LockReset,
+                                contentDescription = "Verrouillé",
+                                tint = OverdueCrimson
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Dépôt verrouillé par sécurité",
+                                color = OverdueCrimson,
                                 fontWeight = FontWeight.Bold
                             )
                         }

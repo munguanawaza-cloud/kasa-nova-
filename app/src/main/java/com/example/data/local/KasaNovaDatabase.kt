@@ -142,11 +142,18 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
+                net.sqlcipher.database.SQLiteDatabase.loadLibs(context)
+                val prefs = com.example.core.KasaPreferences.get(context)
+                val hex = prefs.getString("kasa_sqlcipher_passphrase_hex", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")!!
+                val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                val factory = net.sqlcipher.database.SupportFactory(bytes)
+
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "kasa_nova_db"
                 )
+                    .openHelperFactory(factory)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                 INSTANCE = instance

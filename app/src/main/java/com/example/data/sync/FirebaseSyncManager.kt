@@ -15,6 +15,8 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -37,16 +39,27 @@ data class SyncReport(
         get() = syncedCustomers + syncedProducts + syncedSales + syncedPayments + syncedExpenses
 }
 
+/**
+ * Client record for cash vault drops.
+ * Zero plaintext OTP or secret hash is stored in documents.
+ */
 data class CashDropRecord(
     val id: String,
     val amount: Double,
     val currency: String,
-    val otp: String,
-    val status: String, // PENDING or COMPLETED
-    val agentName: String,
-    val note: String,
-    val createdAtMillis: Long,
-    val confirmedAtMillis: Long? = null
+    val status: String, // pending, confirmed, locked, expired
+    val agentName: String = "",
+    val note: String = "",
+    val attempts: Int = 0,
+    val createdAtMillis: Long = 0L,
+    val confirmedAtMillis: Long? = null,
+    val expiresAtMillis: Long? = null
+)
+
+data class CashDropCreationResult(
+    val dropId: String,
+    val plainOtp: String,
+    val expiresAt: String
 )
 
 data class ChatMessageRecord(
@@ -79,6 +92,15 @@ class FirebaseSyncManager(
         CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
     }.getOrNull()
 
+    private fun getFunctionsOrNull(): FirebaseFunctions? = runCatching {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        FirebaseFunctions.getInstance()
+    }.onFailure { err ->
+        CrashReporter.logBreadcrumb(TAG, "FirebaseFunctions unavailable: ${err.message}")
+    }.getOrNull()
+
     fun isOnline(): Boolean = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return@runCatching false
@@ -91,18 +113,48 @@ class FirebaseSyncManager(
 
     fun isCloudSignedIn(): Boolean = runCatching { getAuthOrNull()?.currentUser != null }.getOrDefault(false)
 
+    suspend fun getActiveShopId(): String? {
+        val user = getAuthOrNull()?.currentUser ?: return null
+        val token = user.getIdToken(false).await()
+        var shopId = token.claims["shopId"] as? String
+        if (shopId.isNullOrBlank()) {
+            // Force refresh to fetch updated claims
+            val freshToken = user.getIdToken(true).await()
+            shopId = freshToken.claims["shopId"] as? String
+        }
+        return shopId
+    }
+
+    private fun mapFunctionsError(e: Throwable): String {
+        if (e is FirebaseFunctionsException) {
+            return when (e.code) {
+                FirebaseFunctionsException.Code.INVALID_ARGUMENT -> "Code OTP incorrect. Veuillez réessayer."
+                FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> "Dépôt verrouillé : 5 tentatives échouées."
+                FirebaseFunctionsException.Code.DEADLINE_EXCEEDED -> "Le code OTP a expiré (validité 5 minutes dépassée)."
+                FirebaseFunctionsException.Code.PERMISSION_DENIED -> "Accès refusé : Seul le propriétaire peut confirmer un versement d'un agent tiers."
+                FirebaseFunctionsException.Code.FAILED_PRECONDITION -> e.message ?: "Le versement n'est plus en attente."
+                FirebaseFunctionsException.Code.NOT_FOUND -> "Versement introuvable."
+                FirebaseFunctionsException.Code.UNAVAILABLE -> "Service de fonctions indisponible ou hors-ligne."
+                else -> e.message ?: "Une erreur est survenue lors de l'opération."
+            }
+        }
+        return e.localizedMessage ?: "Erreur de communication avec le serveur."
+    }
+
     fun observeCashDrops(): Flow<List<CashDropRecord>> = callbackFlow {
         var registration: ListenerRegistration? = null
         try {
-            val uid = getAuthOrNull()?.currentUser?.uid
-            val db = if (uid != null) getFirestoreOrNull() else null
-            if (uid == null || db == null) {
+            val user = getAuthOrNull()?.currentUser
+            val db = if (user != null) getFirestoreOrNull() else null
+            val shopId = getActiveShopId()
+            if (user == null || db == null || shopId == null) {
                 trySend(emptyList())
                 close()
                 return@callbackFlow
             }
-            val path = "users/$uid/cash_drops"
-            registration = db.collection("users").document(uid)
+
+            val path = "shops/$shopId/cash_drops"
+            registration = db.collection("shops").document(shopId)
                 .collection("cash_drops")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .addSnapshotListener { snapshot, error ->
@@ -113,29 +165,29 @@ class FirebaseSyncManager(
                     }
                     val list = snapshot?.documents?.mapNotNull { doc ->
                         runCatching {
-                            val rawAmount = doc.get("amount") as? Number ?: return@runCatching null
-                            val amount = rawAmount.toDouble()
+                            val amount = (doc.get("amount") as? Number)?.toDouble() ?: return@runCatching null
                             val currency = (doc.get("currency") as? String) ?: "USD"
-                            val otp = (doc.get("otp") as? String) ?: "0000"
-                            val status = (doc.get("status") as? String) ?: "PENDING"
+                            val status = (doc.get("status") as? String) ?: "pending"
                             val agentName = (doc.get("agentName") as? String) ?: "Agent"
                             val note = (doc.get("note") as? String) ?: ""
+                            val attempts = (doc.get("attempts") as? Number)?.toInt() ?: 0
                             val createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time
                                 ?: System.currentTimeMillis()
                             val confirmedAt = (doc.get("confirmedAt") as? Timestamp)?.toDate()?.time
+                            val expiresAt = (doc.get("expiresAt") as? Timestamp)?.toDate()?.time
+
                             CashDropRecord(
                                 id = doc.id,
                                 amount = amount,
                                 currency = currency,
-                                otp = otp,
                                 status = status,
                                 agentName = agentName,
                                 note = note,
+                                attempts = attempts,
                                 createdAtMillis = createdAt,
-                                confirmedAtMillis = confirmedAt
+                                confirmedAtMillis = confirmedAt,
+                                expiresAtMillis = expiresAt
                             )
-                        }.onFailure { err ->
-                            CrashReporter.recordNonFatal(TAG, "Skipping malformed cash drop doc ${doc.id}", err)
                         }.getOrNull()
                     } ?: emptyList()
                     trySend(list)
@@ -155,96 +207,77 @@ class FirebaseSyncManager(
         currency: String,
         agentName: String,
         note: String
-    ): Result<CashDropRecord> = withContext(Dispatchers.IO) {
-        if (!isOnline()) return@withContext Result.failure(IllegalStateException("Offline"))
-        val uid = getAuthOrNull()?.currentUser?.uid
-            ?: return@withContext Result.failure(IllegalStateException("Google Sign-In required"))
-        val db = getFirestoreOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Cloud database unavailable"))
-        val dropId = "drop_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
-        val otp = Random.nextInt(1000, 10000).toString()
-        val path = "users/$uid/cash_drops/$dropId"
+    ): Result<CashDropCreationResult> = withContext(Dispatchers.IO) {
+        if (!isOnline()) return@withContext Result.failure(IllegalStateException("Appareil hors ligne. Connexion requise pour créer un versement."))
+        val user = getAuthOrNull()?.currentUser
+            ?: return@withContext Result.failure(IllegalStateException("Connexion Google requise."))
+        val functions = getFunctionsOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Functions indisponible."))
+        val shopId = getActiveShopId()
+            ?: return@withContext Result.failure(IllegalStateException("Boutique non assignée. En attente de validation du propriétaire."))
+
         try {
-            require(amount > 0.0) { "Amount must be positive" }
-            val safeAgent = agentName.trim().ifBlank { "Agent Kolwezi" }.take(80)
-            val safeNote = note.trim().take(200)
-            db.collection("users").document(uid)
-                .collection("cash_drops").document(dropId)
-                .set(
-                    mapOf(
-                        "userId" to uid,
-                        "amount" to amount,
-                        "currency" to currency,
-                        "otp" to otp,
-                        "status" to "PENDING",
-                        "agentName" to safeAgent,
-                        "note" to safeNote,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            Result.success(
-                CashDropRecord(
-                    id = dropId,
-                    amount = amount,
-                    currency = currency,
-                    otp = otp,
-                    status = "PENDING",
-                    agentName = safeAgent,
-                    note = safeNote,
-                    createdAtMillis = System.currentTimeMillis()
-                )
+            val callable = functions.getHttpsCallable("createCashDrop")
+            val data = hashMapOf(
+                "amount" to amount,
+                "currency" to currency,
+                "note" to note.trim().take(200)
             )
-        } catch (e: CancellationException) {
-            throw e
+            val result = callable.call(data).await()
+            val dataMap = result.getData() as? Map<*, *>
+                ?: return@withContext Result.failure(IllegalStateException("Réponse serveur inattendue."))
+
+            val dropId = (dataMap["dropId"] as? String) ?: ""
+            val plainOtp = (dataMap["plainOtp"] as? String) ?: ""
+            val expiresAt = (dataMap["expiresAt"] as? String) ?: ""
+
+            Result.success(CashDropCreationResult(dropId, plainOtp, expiresAt))
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            val friendlyMsg = mapFunctionsError(e)
+            CrashReporter.logBreadcrumb(TAG, "createCashDrop error: $friendlyMsg")
+            Result.failure(Exception(friendlyMsg, e))
         }
     }
 
-    suspend fun confirmCashDropWithOtp(drop: CashDropRecord, enteredOtp: String): Result<Unit> =
+    suspend fun confirmCashDropWithOtp(dropId: String, enteredOtp: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            if (!isOnline()) return@withContext Result.failure(IllegalStateException("Offline"))
-            val uid = getAuthOrNull()?.currentUser?.uid
-                ?: return@withContext Result.failure(IllegalStateException("Google Sign-In required"))
-            val db = getFirestoreOrNull()
-                ?: return@withContext Result.failure(IllegalStateException("Cloud database unavailable"))
-            if (enteredOtp.trim() != drop.otp) {
-                return@withContext Result.failure(IllegalArgumentException("INVALID_OTP"))
-            }
-            val path = "users/$uid/cash_drops/${drop.id}"
+            if (!isOnline()) return@withContext Result.failure(IllegalStateException("Appareil hors ligne. Connexion requise pour valider le versement."))
+            val user = getAuthOrNull()?.currentUser
+                ?: return@withContext Result.failure(IllegalStateException("Connexion Google requise."))
+            val functions = getFunctionsOrNull()
+                ?: return@withContext Result.failure(IllegalStateException("Cloud Functions indisponible."))
+            val shopId = getActiveShopId()
+                ?: return@withContext Result.failure(IllegalStateException("Boutique non assignée. En attente de validation."))
+
             try {
-                db.collection("users").document(uid)
-                    .collection("cash_drops").document(drop.id)
-                    .update(
-                        mapOf(
-                            "status" to "COMPLETED",
-                            "confirmedAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                val callable = functions.getHttpsCallable("confirmCashDrop")
+                val data = hashMapOf(
+                    "dropId" to dropId,
+                    "enteredOtp" to enteredOtp.trim()
+                )
+                callable.call(data).await()
                 Result.success(Unit)
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.WRITE, path)
-                Result.failure(e)
+                val friendlyMsg = mapFunctionsError(e)
+                CrashReporter.logBreadcrumb(TAG, "confirmCashDrop error: $friendlyMsg")
+                Result.failure(Exception(friendlyMsg, e))
             }
         }
 
     fun observeChatMessages(): Flow<List<ChatMessageRecord>> = callbackFlow {
         var registration: ListenerRegistration? = null
         try {
-            val uid = getAuthOrNull()?.currentUser?.uid
-            val db = if (uid != null) getFirestoreOrNull() else null
-            if (uid == null || db == null) {
+            val user = getAuthOrNull()?.currentUser
+            val db = if (user != null) getFirestoreOrNull() else null
+            val shopId = getActiveShopId()
+            if (user == null || db == null || shopId == null) {
                 trySend(emptyList())
                 close()
                 return@callbackFlow
             }
-            val path = "users/$uid/chat_messages"
-            registration = db.collection("users").document(uid)
+
+            val path = "shops/$shopId/chat_messages"
+            registration = db.collection("shops").document(shopId)
                 .collection("chat_messages")
                 .orderBy("createdAt", Query.Direction.ASCENDING)
                 .addSnapshotListener { snapshot, error ->
@@ -267,14 +300,12 @@ class FirebaseSyncManager(
                                 text = text,
                                 createdAtMillis = createdAt
                             )
-                        }.onFailure { err ->
-                            CrashReporter.recordNonFatal(TAG, "Skipping malformed chat doc ${doc.id}", err)
                         }.getOrNull()
                     } ?: emptyList()
                     trySend(list)
                 }
         } catch (t: Throwable) {
-            CrashReporter.logBreadcrumb(TAG, "observeChatMessages running in local-only mode: ${t.message}")
+            CrashReporter.logBreadcrumb(TAG, "observeChatMessages: ${t.message}")
             trySend(emptyList())
             close()
         }
@@ -288,21 +319,24 @@ class FirebaseSyncManager(
         senderName: String,
         text: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isOnline()) return@withContext Result.failure(IllegalStateException("Offline · saved locally"))
-        val uid = getAuthOrNull()?.currentUser?.uid
-            ?: return@withContext Result.failure(IllegalStateException("Local-only mode · saved locally"))
+        if (!isOnline()) return@withContext Result.failure(IllegalStateException("Mode hors-ligne · Enregistré localement"))
+        val user = getAuthOrNull()?.currentUser
+            ?: return@withContext Result.failure(IllegalStateException("Non connecté à Google"))
         val db = getFirestoreOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Cloud unavailable · saved locally"))
+            ?: return@withContext Result.failure(IllegalStateException("Cloud indisponible"))
+        val shopId = getActiveShopId()
+            ?: return@withContext Result.failure(IllegalStateException("Boutique non assignée"))
+
         val msgId = "msg_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
-        val path = "users/$uid/chat_messages/$msgId"
+        val path = "shops/$shopId/chat_messages/$msgId"
         try {
             val cleanText = text.trim()
-            require(cleanText.isNotEmpty()) { "Empty message" }
-            db.collection("users").document(uid)
+            require(cleanText.isNotEmpty()) { "Message vide" }
+            db.collection("shops").document(shopId)
                 .collection("chat_messages").document(msgId)
                 .set(
                     mapOf(
-                        "userId" to uid,
+                        "senderId" to user.uid,
                         "senderRole" to if (senderRole == "OWNER") "OWNER" else "AGENT",
                         "senderName" to senderName.trim().ifBlank { senderRole }.take(80),
                         "text" to cleanText.take(1000),
@@ -321,20 +355,22 @@ class FirebaseSyncManager(
 
     suspend fun syncPendingData(): Result<SyncReport> = withContext(Dispatchers.IO) {
         if (!isOnline()) {
-            return@withContext Result.failure(IllegalStateException("Device is offline (local Room mode)"))
+            return@withContext Result.failure(IllegalStateException("Appareil hors ligne (mode Room local)"))
         }
-        val uid = getAuthOrNull()?.currentUser?.uid
-            ?: return@withContext Result.failure(IllegalStateException("Local-only mode (not signed in)"))
+        val user = getAuthOrNull()?.currentUser
+            ?: return@withContext Result.failure(IllegalStateException("Non authentifié"))
         val db = getFirestoreOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Cloud sync unavailable"))
+            ?: return@withContext Result.failure(IllegalStateException("Base Firestore indisponible"))
+        val shopId = getActiveShopId()
+            ?: return@withContext Result.failure(IllegalStateException("Boutique non assignée. En attente d'approbation."))
 
-        var currentPath = "users/$uid"
+        var currentPath = "shops/$shopId"
         try {
-            val userDoc = db.collection("users").document(uid)
+            val shopDoc = db.collection("shops").document(shopId)
 
             val unsyncedCustomers = localDb.customerDao().getUnsynced()
             for (c in unsyncedCustomers) {
-                val docRef = userDoc.collection("customers").document("cust_${c.id}")
+                val docRef = shopDoc.collection("customers").document("cust_${c.id}")
                 currentPath = docRef.path
                 val exists = docRef.get().await().exists()
                 if (exists) {
@@ -345,7 +381,7 @@ class FirebaseSyncManager(
                             "address" to c.address.take(200),
                             "gpsLat" to c.gpsLat,
                             "gpsLng" to c.gpsLng,
-                            "source" to c.source,
+                            "source" to c.source.take(50),
                             "loyaltyPoints" to c.loyaltyPoints,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -353,14 +389,14 @@ class FirebaseSyncManager(
                 } else {
                     docRef.set(
                         mapOf(
-                            "userId" to uid,
+                            "userId" to user.uid,
                             "localId" to c.id,
                             "name" to c.name.take(120),
                             "phone" to c.phone.take(40),
                             "address" to c.address.take(200),
                             "gpsLat" to c.gpsLat,
                             "gpsLng" to c.gpsLng,
-                            "source" to c.source,
+                            "source" to c.source.take(50),
                             "loyaltyPoints" to c.loyaltyPoints,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -375,7 +411,7 @@ class FirebaseSyncManager(
             val unsyncedProducts = localDb.productDao().getUnsynced()
             for (p in unsyncedProducts) {
                 val safeCategory = if (p.category in ProductCategory.ALL) p.category else ProductCategory.CUISINE
-                val docRef = userDoc.collection("products").document("prod_${p.id}")
+                val docRef = shopDoc.collection("products").document("prod_${p.id}")
                 currentPath = docRef.path
                 val exists = docRef.get().await().exists()
                 if (exists) {
@@ -395,7 +431,7 @@ class FirebaseSyncManager(
                 } else {
                     docRef.set(
                         mapOf(
-                            "userId" to uid,
+                            "userId" to user.uid,
                             "localId" to p.id,
                             "name" to p.name.take(120),
                             "category" to safeCategory,
@@ -417,7 +453,7 @@ class FirebaseSyncManager(
 
             val unsyncedSales = localDb.saleDao().getUnsynced()
             for (s in unsyncedSales) {
-                val docRef = userDoc.collection("sales").document("sale_${s.id}")
+                val docRef = shopDoc.collection("sales").document("sale_${s.id}")
                 currentPath = docRef.path
                 val exists = docRef.get().await().exists()
                 if (exists) {
@@ -431,22 +467,23 @@ class FirebaseSyncManager(
                 } else {
                     docRef.set(
                         mapOf(
-                            "userId" to uid,
+                            "userId" to user.uid,
                             "localId" to s.id,
+                            "amount" to s.totalPrice,
+                            "currency" to if (s.currency in listOf("USD", "CDF")) s.currency else "USD",
                             "customerId" to s.customerId,
                             "productId" to s.productId,
                             "customerName" to s.customerName.take(120),
                             "productName" to s.productName.take(120),
-                            "customerSource" to s.customerSource,
+                            "customerSource" to s.customerSource.take(50),
                             "type" to s.type,
                             "quantity" to s.quantity,
                             "totalPrice" to s.totalPrice,
                             "profitAmount" to s.profitAmount,
-                            "currency" to s.currency,
                             "paidAmount" to s.paidAmount,
                             "remainingAmount" to s.remainingAmount,
                             "dueDate" to s.dueDate,
-                            "signaturePath" to s.signaturePath.take(500),
+                            "signaturePath" to s.signaturePath.take(300),
                             "isGiveawayEntry" to s.isGiveawayEntry,
                             "dayKey" to s.dayKey,
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -461,18 +498,18 @@ class FirebaseSyncManager(
 
             val unsyncedPayments = localDb.paymentDao().getUnsynced()
             for (pay in unsyncedPayments) {
-                val docRef = userDoc.collection("payments").document("pay_${pay.id}")
+                val docRef = shopDoc.collection("installments").document("inst_${pay.id}")
                 currentPath = docRef.path
                 if (!docRef.get().await().exists()) {
                     docRef.set(
                         mapOf(
-                            "userId" to uid,
+                            "userId" to user.uid,
                             "localId" to pay.id,
                             "saleId" to pay.saleId,
                             "customerName" to pay.customerName.take(120),
                             "amount" to pay.amount,
                             "discountApplied" to pay.discountApplied,
-                            "currency" to pay.currency,
+                            "currency" to if (pay.currency in listOf("USD", "CDF")) pay.currency else "USD",
                             "dayKey" to pay.dayKey,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -486,16 +523,16 @@ class FirebaseSyncManager(
 
             val unsyncedExpenses = localDb.expenseDao().getUnsynced()
             for (exp in unsyncedExpenses) {
-                val docRef = userDoc.collection("expenses").document("exp_${exp.id}")
+                val docRef = shopDoc.collection("expenses").document("exp_${exp.id}")
                 currentPath = docRef.path
                 if (!docRef.get().await().exists()) {
                     docRef.set(
                         mapOf(
-                            "userId" to uid,
+                            "userId" to user.uid,
                             "localId" to exp.id,
-                            "title" to exp.title.take(150),
+                            "title" to exp.title.take(200),
                             "amount" to exp.amount,
-                            "currency" to exp.currency,
+                            "currency" to if (exp.currency in listOf("USD", "CDF")) exp.currency else "USD",
                             "dayKey" to exp.dayKey,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()

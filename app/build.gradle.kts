@@ -20,16 +20,33 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    val mapsApiKey = project.findProperty("MAPS_API_KEY") as? String
+        ?: System.getenv("MAPS_API_KEY")
+        ?: ""
+    manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
+    buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   buildTypes {
     release {
-      isCrunchPngs = false
-      isMinifyEnabled = false
+      isDebuggable = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      signingConfig = signingConfigs.getByName("debug") // fallback or env signing
     }
     debug {
+      isMinifyEnabled = false
+    }
+  }
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("armeabi-v7a", "arm64-v8a", "x86_64")
+      isUniversalApk = false
     }
   }
   compileOptions {
@@ -89,6 +106,11 @@ dependencies {
   implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
+  implementation(libs.firebase.functions)
+  implementation(libs.androidx.biometric)
+  implementation(libs.sqlcipher.android)
+  implementation(libs.androidx.sqlite.ktx)
+  implementation(libs.androidx.security.crypto)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)

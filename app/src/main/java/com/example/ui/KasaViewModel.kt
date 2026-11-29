@@ -70,6 +70,10 @@ data class KasaUiState(
     val bannerMessage: String? = null,
     val greenToastMessage: String? = null,
     val latestCashDropOtp: CashDropRecord? = null,
+    val latestCashDropPlainOtp: String? = null,
+    val userClaims: com.example.auth.UserClaims? = null,
+    val isPendingApproval: Boolean = false,
+    val isRefreshingClaims: Boolean = false,
     val lastCreatedSale: SaleEntity? = null,
     val aiMessages: List<AiChatBubble> = emptyList(),
     val isAiGenerating: Boolean = false,
@@ -254,7 +258,30 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAfterSignIn() {
         refreshCloudStatus()
-        observeCloudStreams()
+        refreshUserClaims()
+    }
+
+    fun refreshUserClaims() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingClaims = true) }
+            val claims = com.example.auth.UserClaimsManager.refreshClaims()
+            val isPending = claims != null && claims.isPendingApproval
+            _uiState.update {
+                it.copy(
+                    userClaims = claims,
+                    isPendingApproval = isPending,
+                    isRefreshingClaims = false,
+                    isCloudSignedIn = claims != null
+                )
+            }
+            if (claims != null && !claims.isPendingApproval) {
+                observeCloudStreams()
+            }
+        }
+    }
+
+    fun dismissPendingApproval() {
+        _uiState.update { it.copy(isPendingApproval = false) }
     }
 
     fun refreshConnectivity() {
@@ -633,18 +660,23 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val result = repository.createCashDrop(amount, currency, agentName, note)
                 result.fold(
-                    onSuccess = { drop ->
-                        _uiState.update { it.copy(latestCashDropOtp = drop, bannerMessage = null) }
+                    onSuccess = { res ->
+                        _uiState.update {
+                            it.copy(
+                                latestCashDropPlainOtp = res.plainOtp,
+                                bannerMessage = "Dépôt créé. Code OTP : ${res.plainOtp} (Validité 5 min)"
+                            )
+                        }
                     },
                     onFailure = { err ->
-                        _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Cash drop error") }
+                        _uiState.update { it.copy(bannerMessage = err.message ?: "Erreur versement") }
                     }
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "createCashDrop failed", e)
-                showBanner(e.localizedMessage ?: "Cash drop error")
+                showBanner(e.localizedMessage ?: "Erreur création versement")
             }
         }
     }
@@ -653,25 +685,20 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
-                val result = repository.confirmCashDropWithOtp(drop, enteredOtp)
+                val result = repository.confirmCashDropWithOtp(drop.id, enteredOtp)
                 result.fold(
                     onSuccess = {
-                        _uiState.update { it.copy(greenToastMessage = strings.otpConfirmedSuccess) }
+                        _uiState.update { it.copy(greenToastMessage = strings.otpConfirmedSuccess, bannerMessage = null) }
                     },
                     onFailure = { err ->
-                        val msg = if (err.message == "INVALID_OTP") {
-                            strings.otpInvalidError
-                        } else {
-                            err.localizedMessage ?: "Error"
-                        }
-                        _uiState.update { it.copy(bannerMessage = msg) }
+                        _uiState.update { it.copy(bannerMessage = err.message ?: strings.otpInvalidError) }
                     }
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "confirmCashDropOtp failed", e)
-                showBanner(e.localizedMessage ?: "OTP confirmation failed")
+                showBanner(e.localizedMessage ?: "Échec validation OTP")
             }
         }
     }
