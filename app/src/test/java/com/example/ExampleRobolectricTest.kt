@@ -29,6 +29,10 @@ import com.example.data.local.SyncStatus
 import com.example.data.local.TransactionType
 import com.example.data.sync.FirebaseSyncManager
 import com.example.scan.ProductRef
+import com.example.scan.ScanLine
+import com.example.scan.ScanReportScreen
+import com.example.scan.ScanUi
+import com.example.scan.ScanVM
 import com.example.scan.Scanner
 import com.example.utils.LedgerCsvExporter
 import androidx.core.content.FileProvider
@@ -146,8 +150,8 @@ class ExampleRobolectricTest {
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_scan_report"))
     composeRule.onNodeWithTag("tile_scan_report").performClick()
     composeRule.onNodeWithTag("scan_report_screen").assertIsDisplayed()
-    composeRule.onNodeWithTag("scan_camera_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("scan_gallery_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("scan_camera_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("scan_gallery_button").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("top_back_button").performClick()
 
     // 9. Switch to Arabic RTL and verify local-only pill label
@@ -356,5 +360,55 @@ class ExampleRobolectricTest {
     assertTrue(csv.contains("USD Cash on Hand,150.00,USD"))
     assertTrue(csv.contains("CDF Total Expenses,25000,CDF"))
     assertTrue(csv.contains("\"Dépôt \"\"Mwamba\"\", Kolwezi\""))
+  }
+
+  @Test
+  fun `scanVM multi-select and batch editing updates selected lines and preserves unselected`() {
+    val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = ScanVM(context)
+    val line1 = ScanLine(name = "Mixeur 1", qty = "2", price = "30")
+    val line2 = ScanLine(name = "Fer 2", qty = "1", price = "20")
+    val line3 = ScanLine(name = "Câble 3", qty = "5", price = "5")
+
+    val reviewState = ScanUi.Review(listOf(line1, line2, line3))
+    val editMethod = ScanVM::class.java.declaredMethods.first { it.name.startsWith("setUi") }
+    editMethod.isAccessible = true
+    editMethod.invoke(vm, reviewState)
+
+    // Select line 1 and line 2
+    vm.toggleSelect(line1.id)
+    vm.toggleSelect(line2.id)
+    assertEquals(setOf(line1.id, line2.id), vm.selectedIds)
+
+    // Apply batch edit: qty = 10, price = 25
+    vm.batchEdit(vm.selectedIds, newQty = "10", newPrice = "25")
+    assertTrue(vm.selectedIds.isEmpty())
+
+    val updatedLines = (vm.ui as ScanUi.Review).lines
+    val u1 = updatedLines.first { it.id == line1.id }
+    val u2 = updatedLines.first { it.id == line2.id }
+    val u3 = updatedLines.first { it.id == line3.id }
+
+    assertEquals("10", u1.qty)
+    assertEquals("25", u1.price)
+    assertEquals("10", u2.qty)
+    assertEquals("25", u2.price)
+    assertEquals("5", u3.qty)
+    assertEquals("5", u3.price)
+
+    // Test batch assign product
+    val productRef = ProductRef(99L, "Super Mixeur Pro")
+    vm.toggleSelect(line1.id)
+    vm.batchAssignProduct(vm.selectedIds, productRef)
+    val assignedLine = (vm.ui as ScanUi.Review).lines.first { it.id == line1.id }
+    assertEquals(99L, assignedLine.pid)
+    assertEquals("Super Mixeur Pro", assignedLine.pname)
+    assertEquals(1.0, assignedLine.score, 0.01)
+
+    // Test batch remove
+    vm.toggleSelect(line3.id)
+    vm.batchRemove(vm.selectedIds)
+    assertEquals(2, (vm.ui as ScanUi.Review).lines.size)
+    assertFalse((vm.ui as ScanUi.Review).lines.any { it.id == line3.id })
   }
 }
