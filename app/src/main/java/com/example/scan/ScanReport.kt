@@ -2,6 +2,7 @@ package com.example.scan
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -255,6 +257,24 @@ object Scanner {
             cur = t
         }
         return maxOf(c, j, 1.0 - prev[b.length].toDouble() / maxOf(a.length, b.length))
+    }
+
+    fun buildShareSummary(lines: List<ScanLine>): String {
+        if (lines.isEmpty()) return ""
+        val sb = StringBuilder("KASA NOVA · تقرير الأصناف المحددة\n")
+        sb.append("--------------------------------\n")
+        var total = 0.0
+        lines.forEachIndexed { idx, line ->
+            val q = num(line.qty) ?: 0.0
+            val p = num(line.price) ?: 0.0
+            val sub = q * p
+            total += sub
+            val label = line.pname?.takeIf { it.isNotBlank() } ?: line.name
+            sb.append("${idx + 1}. $label | الكمية: ${line.qty} | السعر: $${line.price} | المجموع: $${String.format(Locale.US, "%.2f", sub)}\n")
+        }
+        sb.append("--------------------------------\n")
+        sb.append("الإجمالي (${lines.size} صنف): $${String.format(Locale.US, "%.2f", total)}")
+        return sb.toString()
     }
 }
 
@@ -658,30 +678,40 @@ fun ScanReportScreen(
                             else MaterialTheme.colorScheme.outlineVariant
                         )
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Checkbox(
-                                checked = allSelected,
-                                onCheckedChange = { checked ->
-                                    if (checked) vm.selectAll() else vm.clearSelection()
-                                },
-                                modifier = Modifier.testTag("scan_select_all_checkbox")
-                            )
-                            Text(
-                                text = if (vm.selectedIds.isNotEmpty())
-                                    "تم تحديد ${vm.selectedIds.size} من أصل ${s.lines.size}"
-                                else "تحديد الكل للتعديل الجماعي",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (vm.selectedIds.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = allSelected,
+                                    onCheckedChange = { checked ->
+                                        if (checked) vm.selectAll() else vm.clearSelection()
+                                    },
+                                    modifier = Modifier.testTag("scan_select_all_checkbox")
+                                )
+                                Text(
+                                    text = if (vm.selectedIds.isNotEmpty())
+                                        "تم تحديد ${vm.selectedIds.size} من أصل ${s.lines.size}"
+                                    else "تحديد الكل للتعديل والمشاركة الجماعية",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (vm.selectedIds.isNotEmpty()) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
 
                             if (vm.selectedIds.isNotEmpty()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val selectedLines = s.lines.filter { it.id in vm.selectedIds }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     FilledTonalButton(
                                         onClick = { showBatchEditDialog = true },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -701,6 +731,30 @@ fun ScanReportScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("ربط", fontSize = 13.sp)
                                     }
+
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val text = Scanner.buildShareSummary(selectedLines)
+                                            if (text.isNotBlank()) {
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, "تقرير أصناف KASA NOVA")
+                                                    putExtra(Intent.EXTRA_TEXT, text)
+                                                }
+                                                runCatching {
+                                                    ctx.startActivity(Intent.createChooser(sendIntent, "مشاركة الأصناف المحددة"))
+                                                }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("batch_share_button")
+                                    ) {
+                                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("مشاركة", fontSize = 13.sp)
+                                    }
+
+                                    Spacer(Modifier.weight(1f))
 
                                     IconButton(
                                         onClick = { vm.batchRemove(vm.selectedIds) },

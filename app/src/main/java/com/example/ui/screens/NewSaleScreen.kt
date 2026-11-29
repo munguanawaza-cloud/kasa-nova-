@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -35,9 +34,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,10 +118,14 @@ fun NewSaleScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedCustomer by remember(state.customers) { mutableStateOf(state.customers.firstOrNull()) }
-    var selectedProduct by remember(state.products) { mutableStateOf(state.products.firstOrNull()) }
-    var customerExpanded by remember { mutableStateOf(false) }
-    var productExpanded by remember { mutableStateOf(false) }
+    var selectedCustomerId by remember { mutableStateOf<Long?>(null) }
+    var selectedProductId by remember { mutableStateOf<Long?>(null) }
+    val selectedCustomer = remember(state.customers, selectedCustomerId) {
+        state.customers.find { it.id == selectedCustomerId } ?: state.customers.firstOrNull()
+    }
+    val selectedProduct = remember(state.products, selectedProductId) {
+        state.products.find { it.id == selectedProductId } ?: state.products.firstOrNull()
+    }
 
     var quantity by remember { mutableIntStateOf(1) }
     var saleType by remember { mutableStateOf(SaleType.CASH) }
@@ -184,110 +189,44 @@ fun NewSaleScreen(
 
         // Customer Dropdown
         item {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { customerExpanded = true },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sale_customer_dropdown")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = strings.selectCustomer,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = selectedCustomer?.name ?: strings.selectCustomer,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Filled.ArrowDropDown,
-                            contentDescription = strings.selectCustomer
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = customerExpanded,
-                    onDismissRequest = { customerExpanded = false }
-                ) {
-                    state.customers.forEach { customer ->
-                        DropdownMenuItem(
-                            text = { Text("${customer.name} (${customer.source})") },
-                            onClick = {
-                                selectedCustomer = customer
-                                customerExpanded = false
-                            }
-                        )
-                    }
-                }
+            val customerOptions = remember(state.customers) {
+                state.customers.map { "${it.name} (${it.source})" }
             }
+            val selectedCustomerLabel = selectedCustomer?.let { "${it.name} (${it.source})" } ?: strings.selectCustomer
+            CustomDropdown(
+                label = strings.selectCustomer,
+                options = customerOptions,
+                selected = selectedCustomerLabel,
+                onSelected = { chosen ->
+                    val idx = customerOptions.indexOf(chosen)
+                    if (idx >= 0) {
+                        selectedCustomerId = state.customers[idx].id
+                    }
+                },
+                anchorTestTag = "sale_customer_dropdown"
+            )
         }
 
         // Product Dropdown
         item {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { productExpanded = true },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sale_product_dropdown")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = strings.selectProduct,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = selectedProduct?.let {
-                                    "${it.name} [${it.category}] (Stock: ${it.stockQuantity})"
-                                } ?: strings.selectProduct,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Filled.ArrowDropDown,
-                            contentDescription = strings.selectProduct
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = productExpanded,
-                    onDismissRequest = { productExpanded = false }
-                ) {
-                    state.products.forEach { product ->
-                        DropdownMenuItem(
-                            text = { Text("${product.name} · ${product.category} (Stock: ${product.stockQuantity})") },
-                            onClick = {
-                                selectedProduct = product
-                                productExpanded = false
-                            }
-                        )
-                    }
-                }
+            val productOptions = remember(state.products) {
+                state.products.map { "${it.name} · ${it.category} (Stock: ${it.stockQuantity})" }
             }
+            val selectedProductLabel = selectedProduct?.let {
+                "${it.name} · ${it.category} (Stock: ${it.stockQuantity})"
+            } ?: strings.selectProduct
+            CustomDropdown(
+                label = strings.selectProduct,
+                options = productOptions,
+                selected = selectedProductLabel,
+                onSelected = { chosen ->
+                    val idx = productOptions.indexOf(chosen)
+                    if (idx >= 0) {
+                        selectedProductId = state.products[idx].id
+                    }
+                },
+                anchorTestTag = "sale_product_dropdown"
+            )
         }
 
         // Quantity Stepper & Currency Radio
@@ -662,6 +601,56 @@ fun NewSaleScreen(
                         showScanDialog = false
                     },
                     onBack = { showScanDialog = false }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CustomDropdown(
+    label: String,
+    options: List<String>,
+    selected: String,
+    onSelected: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    anchorTestTag: String? = null
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier.fillMaxWidth()
+    ) {
+        OutlinedTextField(
+            value = selected,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            modifier = Modifier
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth()
+                .let { if (anchorTestTag != null) it.testTag(anchorTestTag) else it }
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            options.forEachIndexed { index, option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        onSelected(option)
+                        expanded = false
+                    },
+                    modifier = if (anchorTestTag != null) {
+                        Modifier.testTag("${anchorTestTag}_item_$index")
+                    } else {
+                        Modifier
+                    }
                 )
             }
         }
