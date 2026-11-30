@@ -45,49 +45,15 @@ jobs:
       with:
         packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
 
-    - name: Restore fixed debug keystore and print SHA-1 / SHA-256
-      run: |
-        mkdir -p ~/.android
-        if [ -f debug.keystore.base64 ]; then
-          echo "Restoring fixed debug keystore from debug.keystore.base64..."
-          base64 -d debug.keystore.base64 > ~/.android/debug.keystore
-        else
-          echo "debug.keystore.base64 not found; generating a new debug keystore..."
-          keytool -genkey -v \
-            -keystore ~/.android/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-        fi
-
-        echo "=== DEBUG KEYSTORE FINGERPRINTS ==="
-        keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | tee /tmp/keystore_info.txt
-        SHA1=$(grep -m1 "SHA1:" /tmp/keystore_info.txt | sed 's/.*SHA1:[[:space:]]*//')
-        SHA256=$(grep -m1 "SHA256:" /tmp/keystore_info.txt | sed 's/.*SHA256:[[:space:]]*//')
-        echo "STATIC_DEBUG_SHA1=$SHA1"
-        echo "STATIC_DEBUG_SHA256=$SHA256"
-
-        {
-          echo "### KASA NOVA Debug Keystore Fingerprints"
-          echo "- **SHA-1**: \`$SHA1\`"
-          echo "- **SHA-256**: \`$SHA256\`"
-        } >> "$GITHUB_STEP_SUMMARY"
-
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4
       with:
         gradle-version: '9.3.1'
 
-
     - name: Build Debug APK
       run: |
-        if [ -f ./gradlew ]; then
-          chmod +x ./gradlew
-          ./gradlew assembleDebug -x test -x testDebugUnitTest
+        if [ -x "./gradlew" ]; then
+          ./gradlew assembleDebug -x test -x testDebugUnitTest --no-daemon
         else
           gradle assembleDebug -x test -x testDebugUnitTest --no-daemon
         fi
