@@ -60,6 +60,7 @@ import com.example.ui.KasaUiState
 import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
+import com.example.ui.theme.ToastTextOnDark
 import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldContainer
 import com.example.utils.TimeUtils
@@ -630,7 +631,7 @@ private fun ConversionAreaChart(
                 center = selPt
             )
             drawCircle(
-                color = Color.White,
+                color = ToastTextOnDark,
                 radius = 2.dp.toPx(),
                 center = selPt
             )

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.core.CrashReporter
 import com.example.data.OperationType
+import com.example.data.firebase.KasaFirebaseService
 import com.example.data.handleFirestoreError
 import com.example.data.local.KasaDatabase
 import com.example.data.local.ProductCategory
@@ -74,25 +75,9 @@ class FirebaseSyncManager(
     private val context: Context,
     private val localDb: KasaDatabase
 ) {
-    private fun getAuthOrNull(): FirebaseAuth? = runCatching {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
-        }
-        if (FirebaseApp.getApps(context).isEmpty()) return@runCatching null
-        FirebaseAuth.getInstance()
-    }.onFailure { err ->
-        CrashReporter.logBreadcrumb(TAG, "FirebaseAuth unavailable: ${err.message}")
-    }.getOrNull()
+    private fun getAuthOrNull(): FirebaseAuth? = KasaFirebaseService.getAuthOrNull(context)
 
-    private fun getFirestoreOrNull(): FirebaseFirestore? = runCatching {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
-        }
-        if (FirebaseApp.getApps(context).isEmpty()) return@runCatching null
-        FirebaseFirestore.getInstance()
-    }.onFailure { err ->
-        CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
-    }.getOrNull()
+    private fun getFirestoreOrNull(): FirebaseFirestore? = KasaFirebaseService.getFirestoreOrNull(context)
 
     private fun getFunctionsOrNull(): FirebaseFunctions? = runCatching {
         if (FirebaseApp.getApps(context).isEmpty()) {
@@ -554,19 +539,29 @@ class FirebaseSyncManager(
                 localDb.expenseDao().markSynced(unsyncedExpenses.map { it.id })
             }
 
-            Result.success(
-                SyncReport(
-                    syncedCustomers = unsyncedCustomers.size,
-                    syncedProducts = unsyncedProducts.size,
-                    syncedSales = unsyncedSales.size,
-                    syncedPayments = unsyncedPayments.size,
-                    syncedExpenses = unsyncedExpenses.size
-                )
+            val report = SyncReport(
+                syncedCustomers = unsyncedCustomers.size,
+                syncedProducts = unsyncedProducts.size,
+                syncedSales = unsyncedSales.size,
+                syncedPayments = unsyncedPayments.size,
+                syncedExpenses = unsyncedExpenses.size
             )
+            KasaFirebaseService.trackCloudSync(
+                context = context,
+                success = true,
+                syncedCount = report.totalSynced
+            )
+            Result.success(report)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, currentPath)
+            KasaFirebaseService.trackCloudSync(
+                context = context,
+                success = false,
+                syncedCount = 0,
+                errorType = e.javaClass.simpleName
+            )
             Result.failure(e)
         }
     }

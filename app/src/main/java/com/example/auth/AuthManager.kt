@@ -66,11 +66,14 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.core.CrashReporter
+import com.example.data.firebase.KasaFirebaseService
 import com.example.ui.AppLanguage
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.CopperGold
 import com.example.ui.theme.PromiseAmber
+import com.example.ui.theme.TextPrimaryDark
+import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.theme.UsdEmerald
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -183,6 +186,7 @@ fun attemptAutoSignIn(
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 CrashReporter.setUserContext(uid = result.user?.uid)
+                KasaFirebaseService.trackSignInSuccess(context, result.user?.uid)
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -233,6 +237,7 @@ fun onGoogleSignInClicked(
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 CrashReporter.setUserContext(uid = result.user?.uid)
+                KasaFirebaseService.trackSignInSuccess(context, result.user?.uid)
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type")
@@ -341,7 +346,7 @@ fun AuthScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
-                            painter = painterResource(id = R.drawable.img_kasa_nova_icon),
+                            painter = painterResource(id = R.drawable.img_kasa_nova_logo),
                             contentDescription = "Kasa Nova Emblem",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -365,13 +370,13 @@ fun AuthScreen(
                     Text(
                         text = stringResource(R.string.sign_in_headline),
                         style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
+                        color = TextPrimaryDark,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = stringResource(R.string.sign_in_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFCBD5E1)
+                        color = TextSecondaryDark
                     )
                 }
             }

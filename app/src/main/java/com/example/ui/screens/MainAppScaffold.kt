@@ -95,6 +95,7 @@ import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.KasaNovaTheme
 import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
+import com.example.ui.theme.ToastTextOnDark
 import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldDark
 import com.example.ui.theme.kasaAmbientBackgroundBrush
@@ -533,11 +534,11 @@ fun MainAppScaffold(
                                     Icon(
                                         Icons.Filled.CheckCircle,
                                         contentDescription = state.greenToastMessage ?: "",
-                                        tint = Color.White
+                                        tint = ToastTextOnDark
                                     )
                                     Text(
                                         text = state.greenToastMessage ?: "",
-                                        color = Color.White,
+                                        color = ToastTextOnDark,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }

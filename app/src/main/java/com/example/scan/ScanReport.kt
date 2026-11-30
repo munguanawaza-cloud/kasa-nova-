@@ -644,7 +644,7 @@ fun ScanReportScreen(
                             MetricItem(
                                 label = "المطابق",
                                 value = "${conf.count { it != null }}",
-                                color = Color(0xFF2E7D32)
+                                color = MaterialTheme.colorScheme.secondary
                             )
                             if (conf.any { it == null }) {
                                 MetricItem(
@@ -961,11 +961,11 @@ private fun LineCard(
                     isMatched -> {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFFE8F5E9)
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Text(
                                 "✓ مطابق للمخزن",
-                                color = Color(0xFF2E7D32),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -975,11 +975,11 @@ private fun LineCard(
                     isPartialMatch -> {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFFFFF3E0)
+                            color = MaterialTheme.colorScheme.tertiaryContainer
                         ) {
                             Text(
                                 "⚠ مراجعة الربط",
-                                color = Color(0xFFE65100),
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

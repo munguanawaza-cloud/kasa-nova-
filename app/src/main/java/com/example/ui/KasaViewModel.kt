@@ -9,6 +9,7 @@ import com.example.ai.KasaAiManager
 import com.example.core.CrashReporter
 import com.example.data.InstallmentPaymentOutcome
 import com.example.data.KasaOfflineRepository
+import com.example.data.firebase.KasaFirebaseService
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
@@ -42,7 +43,7 @@ data class AiChatBubble(
 )
 
 data class KasaUiState(
-    val language: AppLanguage = AppLanguage.FR,
+    val language: AppLanguage = AppLanguage.AR,
     val isDarkTheme: Boolean = true,
     val customers: List<CustomerEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),
@@ -498,6 +499,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 result.fold(
                     onSuccess = { sale ->
                         _uiState.update { it.copy(lastCreatedSale = sale) }
+                        KasaFirebaseService.trackSaleRecorded(
+                            context = getApplication(),
+                            saleType = sale.type,
+                            currency = sale.currency,
+                            amount = sale.totalPrice,
+                            profitAmount = sale.profitAmount,
+                            quantity = sale.quantity
+                        )
                         onSuccess(sale)
                     },
                     onFailure = { err ->
@@ -582,6 +591,11 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
                 val isArabic = _uiState.value.language == AppLanguage.AR
                 if (recordedCount > 0) {
+                    KasaFirebaseService.trackScanImport(
+                        context = getApplication(),
+                        itemCount = recordedCount,
+                        currency = currency
+                    )
                     val toast = if (isArabic) {
                         "تم تسجيل $recordedCount عمليات بيع من الفاتورة ($currency)"
                     } else {
@@ -617,6 +631,13 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 result.fold(
                     onSuccess = { outcome ->
+                        KasaFirebaseService.trackInstallmentCollected(
+                            context = getApplication(),
+                            currency = outcome.updatedSale.currency,
+                            netAmount = outcome.netCashPaid,
+                            discountApplied = outcome.discountApplied,
+                            earlyBirdApplied = outcome.earlyBirdApplied
+                        )
                         if (outcome.earlyBirdApplied) {
                             val strings = if (_uiState.value.language == AppLanguage.FR) {
                                 FrenchStrings
@@ -645,6 +666,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.addExpense(title, amount, currency)
+                KasaFirebaseService.trackExpenseLogged(getApplication(), currency, amount)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -47,9 +47,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ProductCategory
 import com.example.data.local.ProductEntity
@@ -77,6 +79,7 @@ fun InventoryScreen(
     onAdjustStock: (ProductEntity, Int) -> Unit
 ) {
     val strings = LocalKasaStrings.current
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     var selectedFilter by remember { mutableStateOf("ALL") }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -207,14 +210,16 @@ fun InventoryScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                val costLabel = if (isArabic) "التكلفة" else "Coût"
                                 Text(
-                                    text = "USD: ${formatUsd(product.priceUsd)} (Coût ${formatUsd(product.costUsd)})",
+                                    text = "USD: ${formatUsd(product.priceUsd)} ($costLabel ${formatUsd(product.costUsd)})",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = UsdEmerald
                                 )
                             }
+                            val costLabelCdf = if (isArabic) "التكلفة" else "Coût"
                             Text(
-                                text = "CDF: ${formatCdf(product.priceCdf)} (Coût ${formatCdf(product.costCdf)})",
+                                text = "CDF: ${formatCdf(product.priceCdf)} ($costLabelCdf ${formatCdf(product.costCdf)})",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

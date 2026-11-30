@@ -35,13 +35,18 @@ val OverdueCrimsonContainer = Color(0xFF3A1D20)
 val TextPrimaryDark = Color(0xFFE8EEEB)
 val TextSecondaryDark = Color(0xFFA9BCB4)
 
-// Soft Daylight mode (warm paper tone, zero harsh #FFFFFF glare under outdoor sunlight)
-val IvoryBg = Color(0xFFEEF2EE)
-val IvorySurface = Color(0xFFF7F9F7)
-val IvorySurfaceVariant = Color(0xFFE2EAE4)
-val IvoryOutline = Color(0xFFBACAC0)
+// Soft Daylight mode (warm matte paper tone, zero harsh #FFFFFF glare under outdoor sunlight)
+val IvoryBg = Color(0xFFECF1ED)
+val IvorySurface = Color(0xFFF4F7F4)
+val IvorySurfaceVariant = Color(0xFFE0E8E2)
+val IvoryOutline = Color(0xFFB6C7BC)
 val TextPrimaryLight = Color(0xFF162822)
-val TextSecondaryLight = Color(0xFF4A635A)
+val TextSecondaryLight = Color(0xFF476057)
+
+// Eye-comfort tokens for signature pad & high-contrast dark overlays (zero pure #FFFFFF/#000000 glare)
+val SignaturePaper = Color(0xFFF3F6F3)
+val SignatureInk = Color(0xFF14352B)
+val ToastTextOnDark = Color(0xFFF1F5F3)
 
 // Legacy aliases kept for compatibility
 val CopperGold = SovereignGold

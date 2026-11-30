@@ -79,6 +79,7 @@ import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.OverdueCrimson
 import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
+import com.example.ui.theme.TextPrimaryDark
 import com.example.ui.theme.UsdEmerald
 
 @Composable
@@ -149,7 +150,7 @@ fun OwnerDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.img_kasa_nova_icon),
+                            painter = painterResource(id = R.drawable.img_kasa_nova_logo),
                             contentDescription = strings.appTitle,
                             modifier = Modifier
                                 .size(62.dp)
@@ -167,7 +168,7 @@ fun OwnerDashboardScreen(
                             Text(
                                 text = strings.brandTagline,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White
+                                color = TextPrimaryDark
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(

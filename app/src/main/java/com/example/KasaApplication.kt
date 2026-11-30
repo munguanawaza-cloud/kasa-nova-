@@ -4,15 +4,14 @@ import android.app.Application
 import android.content.Context
 import android.util.Log
 import com.example.core.CrashReporter
+import com.example.data.firebase.KasaFirebaseService
 import com.google.firebase.FirebaseApp
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.firestoreSettings
 import java.io.File
 
 class KasaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        initFirebaseAndFirestore()
+        KasaFirebaseService.initialize(this)
         CrashReporter.init(this)
         val crashFile = File(filesDir, "crash.txt")
         val currentHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -20,22 +19,6 @@ class KasaApplication : Application() {
             Thread.setDefaultUncaughtExceptionHandler(
                 CrashApplicationHandler(applicationContext, crashFile, currentHandler)
             )
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun initFirebaseAndFirestore() {
-        runCatching {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
-            }
-            if (FirebaseApp.getApps(this).isNotEmpty()) {
-                FirebaseFirestore.getInstance().firestoreSettings = firestoreSettings {
-                    isPersistenceEnabled = true
-                }
-            }
-        }.onFailure { err ->
-            Log.w("KasaApplication", "Firebase/Firestore initialization skipped: ${err.message}")
         }
     }
 }

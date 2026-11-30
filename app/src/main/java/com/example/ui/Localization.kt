@@ -379,4 +379,4 @@ val ArabicStrings = KasaStrings(
     navAi = "الذكاء"
 )
 
-val LocalKasaStrings = staticCompositionLocalOf { FrenchStrings }
+val LocalKasaStrings = staticCompositionLocalOf { ArabicStrings }

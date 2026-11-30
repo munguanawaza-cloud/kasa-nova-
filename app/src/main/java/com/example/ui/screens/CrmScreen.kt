@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TableChart
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.CustomerStatus
@@ -68,6 +70,7 @@ import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.SovereignGoldContainer
 import com.example.ui.theme.UsdEmerald
+import com.example.utils.PdfGenerator
 import com.example.utils.TimeUtils
 
 @Composable
@@ -280,15 +283,56 @@ fun CrmScreen(
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = { openDialer(context, customer.phone) },
-                                modifier = Modifier.testTag("call_customer_${customer.id}")
-                            ) {
-                                Icon(
-                                    Icons.Filled.Call,
-                                    contentDescription = strings.callCustomer,
-                                    tint = UsdEmerald
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val latestSale = state.sales
+                                            .filter { it.customerId == customer.id }
+                                            .maxByOrNull { it.createdAt }
+                                        runCatching {
+                                            val pdfFile = PdfGenerator.generateInvoicePdf(
+                                                context = context,
+                                                clientName = customer.name,
+                                                productName = latestSale?.productName ?: "Article / Service KASA NOVA",
+                                                totalAmount = latestSale?.totalPrice ?: 0.0,
+                                                paidAmount = latestSale?.paidAmount ?: 0.0,
+                                                currency = latestSale?.currency ?: CurrencyCode.CDF
+                                            )
+                                            PdfGenerator.sharePdf(context, pdfFile)
+                                        }.onFailure { err ->
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    err.localizedMessage ?: if (isArabic) "تعذر إصدار الفاتورة" else "Erreur PDF"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("invoice_customer_${customer.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PictureAsPdf,
+                                        contentDescription = if (isArabic) "إصدار فاتورة" else "Facture PDF",
+                                        tint = SovereignGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isArabic) "إصدار فاتورة" else "Facture",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SovereignGold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { openDialer(context, customer.phone) },
+                                    modifier = Modifier.testTag("call_customer_${customer.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Call,
+                                        contentDescription = strings.callCustomer,
+                                        tint = UsdEmerald
+                                    )
+                                }
                             }
                         }
                     }
@@ -300,6 +344,7 @@ fun CrmScreen(
     if (selectedProfile != null) {
         val cust = selectedProfile!!
         val customerSales = state.sales.filter { it.customerId == cust.id }
+        val latestSale = customerSales.maxByOrNull { it.createdAt }
         AlertDialog(
             onDismissRequest = { selectedProfile = null },
             title = { Text("${strings.customerProfileTitle}: ${cust.name}") },
@@ -314,7 +359,7 @@ fun CrmScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Achats / Ventes: ${customerSales.size}",
+                        text = if (isArabic) "المشتريات / المبيعات: ${customerSales.size}" else "Achats / Ventes: ${customerSales.size}",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     customerSales.take(3).forEach { s ->
@@ -327,8 +372,33 @@ fun CrmScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { openDialer(context, cust.phone) }) {
-                    Text(strings.callCustomer)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val pdfFile = PdfGenerator.generateInvoicePdf(
+                                    context = context,
+                                    clientName = cust.name,
+                                    productName = latestSale?.productName ?: "Article / Service KASA NOVA",
+                                    totalAmount = latestSale?.totalPrice ?: 0.0,
+                                    paidAmount = latestSale?.paidAmount ?: 0.0,
+                                    currency = latestSale?.currency ?: CurrencyCode.CDF
+                                )
+                                PdfGenerator.sharePdf(context, pdfFile)
+                            }.onFailure { err ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        err.localizedMessage ?: if (isArabic) "تعذر إصدار الفاتورة" else "Erreur PDF"
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isArabic) "إصدار فاتورة" else "Facture PDF")
+                    }
+                    Button(onClick = { openDialer(context, cust.phone) }) {
+                        Text(strings.callCustomer)
+                    }
                 }
             },
             dismissButton = {

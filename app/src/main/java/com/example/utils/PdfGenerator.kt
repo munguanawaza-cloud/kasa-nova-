@@ -79,7 +79,7 @@ object PdfGenerator {
         // Top Brand Banner with KASA NOVA Logo
         canvas.drawRect(0f, 0f, A4_WIDTH.toFloat(), 124f, headerBgPaint)
         runCatching {
-            val logoBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.img_kasa_nova_icon)
+            val logoBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.img_kasa_nova_logo)
             if (logoBitmap != null) {
                 val dest = RectF(32f, 22f, 108f, 98f)
                 canvas.drawBitmap(logoBitmap, null, dest, null)
@@ -182,6 +182,134 @@ object PdfGenerator {
             "${context.packageName}.fileprovider",
             file
         )
+    }
+
+    fun generateInvoicePdf(
+        context: Context,
+        clientName: String,
+        productName: String,
+        totalAmount: Double,
+        paidAmount: Double,
+        currency: String = CurrencyCode.CDF
+    ): File {
+        val remainingAmount = (totalAmount - paidAmount).coerceAtLeast(0.0)
+        val doc = PdfDocument()
+        val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH, A4_HEIGHT, 1).create()
+        val page = doc.startPage(pageInfo)
+        val canvas: Canvas = page.canvas
+
+        val headerBgPaint = Paint().apply { color = Color.parseColor("#0B3D2E") }
+        val goldPaint = Paint().apply {
+            color = Color.parseColor("#D4AF37")
+            textSize = 22f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+        val whiteSubtitlePaint = Paint().apply {
+            color = Color.WHITE
+            textSize = 10.5f
+            isAntiAlias = true
+        }
+        val titlePaint = Paint().apply {
+            color = Color.parseColor("#0B3D2E")
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+        val bodyPaint = Paint().apply {
+            color = Color.parseColor("#1E293B")
+            textSize = 12f
+            isAntiAlias = true
+        }
+        val boldBodyPaint = Paint().apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+        val linePaint = Paint().apply {
+            color = Color.parseColor("#CBD5E1")
+            strokeWidth = 1.5f
+        }
+
+        val now = System.currentTimeMillis()
+        canvas.drawRect(0f, 0f, A4_WIDTH.toFloat(), 124f, headerBgPaint)
+        runCatching {
+            val logoBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.img_kasa_nova_logo)
+            if (logoBitmap != null) {
+                val dest = RectF(32f, 22f, 108f, 98f)
+                canvas.drawBitmap(logoBitmap, null, dest, null)
+                logoBitmap.recycle()
+            }
+        }
+        canvas.drawText("KASA NOVA · HAMADA GROUP", 126f, 46f, goldPaint)
+        canvas.drawText("Kolwezi, Lualaba · DRC | Africa/Lubumbashi", 126f, 68f, whiteSubtitlePaint)
+        canvas.drawText("WhatsApp: +243 992 120 772 / +243 970 903 085", 126f, 86f, whiteSubtitlePaint)
+        canvas.drawText("Facture Client #KN-${now % 100000}", 126f, 105f, whiteSubtitlePaint)
+
+        var y = 160f
+        canvas.drawText("Date (Kolwezi): ${TimeUtils.formatDateTime(now)}", 40f, y, bodyPaint)
+        canvas.drawText("Devise: $currency", 410f, y, boldBodyPaint)
+
+        y += 22f
+        canvas.drawLine(40f, y, 555f, y, linePaint)
+
+        y += 28f
+        canvas.drawText("FACTURE CLIENT", 40f, y, titlePaint)
+        y += 24f
+        canvas.drawText("Client: $clientName", 40f, y, boldBodyPaint)
+        y += 22f
+        canvas.drawText("Article / Service: $productName", 40f, y, bodyPaint)
+
+        y += 26f
+        canvas.drawLine(40f, y, 555f, y, linePaint)
+
+        y += 28f
+        canvas.drawText("DÉTAILS FINANCIERS ($currency)", 40f, y, titlePaint)
+        y += 24f
+        canvas.drawText("Total Facturé: ${formatMoney(totalAmount, currency)}", 40f, y, boldBodyPaint)
+        y += 22f
+        canvas.drawText("Montant Payé: ${formatMoney(paidAmount, currency)}", 40f, y, bodyPaint)
+        y += 22f
+        canvas.drawText("Reste à Payer: ${formatMoney(remainingAmount, currency)}", 40f, y, boldBodyPaint)
+
+        y += 32f
+        canvas.drawLine(40f, y, 555f, y, linePaint)
+
+        y += 26f
+        canvas.drawText("VÉRIFICATION QR", 40f, y, titlePaint)
+        val qrContent = "KASA-NOVA|CLIENT:$clientName|ART:$productName|CUR:$currency|TOT:$totalAmount|PAID:$paidAmount|TS:$now"
+        val qrBitmap = createQrBitmap(qrContent, 130)
+        canvas.drawBitmap(qrBitmap, 40f, y + 12f, null)
+
+        val footerY = y + 165f
+        canvas.drawText("Merci pour votre confiance · KASA NOVA Kolwezi.", 40f, footerY, bodyPaint)
+        canvas.drawText("Service Client WhatsApp : +243 992 120 772 · HAMADA GROUP", 40f, footerY + 18f, bodyPaint)
+
+        doc.finishPage(page)
+
+        val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
+        val safeClient = clientName.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifBlank { "client" }
+        val file = File(dir, "kasa_nova_facture_${safeClient}_$now.pdf")
+        FileOutputStream(file).use { out ->
+            doc.writeTo(out)
+        }
+        doc.close()
+        return file
+    }
+
+    fun sharePdf(context: Context, file: File, title: String = "Partager Facture KASA NOVA") {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val chooser = buildSharePdfIntent(uri, title).apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(chooser)
     }
 
     fun buildSharePdfIntent(uri: Uri, title: String = "KASA NOVA Invoice"): Intent {

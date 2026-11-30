@@ -275,7 +275,7 @@ fun DashboardScreen(
                 }
             }
 
-            // Middle Section: Total Sales / Revenue vs Total Expenses
+            // Middle Section: Total Sales / Revenue vs Total Expenses + Net Profit
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -302,6 +302,26 @@ fun DashboardScreen(
                             .testTag("total_expenses_card")
                     )
                 }
+            }
+
+            item {
+                val netProfitUsd = totalSalesUsd - totalExpensesUsd
+                val netProfitCdf = totalSalesCdf - totalExpensesCdf
+                val profitAccent = if (netProfitUsd >= 0.0 && netProfitCdf >= 0.0) {
+                    UsdEmerald
+                } else {
+                    OverdueCrimson
+                }
+                CashFlowSummaryCard(
+                    title = if (isArabic) "صافي الربح" else "Bénéfice Net",
+                    usdAmount = netProfitUsd,
+                    cdfAmount = netProfitCdf,
+                    accent = profitAccent,
+                    icon = Icons.Filled.Payments,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("net_profit_card")
+                )
             }
 
             // Lower Section Header

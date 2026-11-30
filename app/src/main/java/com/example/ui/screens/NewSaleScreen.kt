@@ -86,6 +86,8 @@ import com.example.scan.ScanReportScreen
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.OverdueCrimson
+import com.example.ui.theme.SignatureInk
+import com.example.ui.theme.SignaturePaper
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.UsdEmerald
 import com.example.utils.PdfGenerator
@@ -680,7 +682,7 @@ fun SignaturePadDialog(
                         .fillMaxWidth()
                         .height(220.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White)
+                        .background(SignaturePaper)
                         .border(1.5.dp, SovereignGold, RoundedCornerShape(12.dp))
                         .onSizeChanged { canvasSize = it }
                         .pointerInput(Unit) {
@@ -713,7 +715,7 @@ fun SignaturePadDialog(
                                 }
                                 drawPath(
                                     path = path,
-                                    color = Color(0xFF0B3D2E),
+                                    color = SignatureInk,
                                     style = Stroke(
                                         width = 5f,
                                         cap = StrokeCap.Round,
