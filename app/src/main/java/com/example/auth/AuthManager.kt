@@ -101,6 +101,7 @@ private fun getFirebaseAuthOrNull(context: Context): FirebaseAuth? = runCatching
     if (FirebaseApp.getApps(context).isEmpty()) {
         FirebaseApp.initializeApp(context)
     }
+    if (FirebaseApp.getApps(context).isEmpty()) return@runCatching null
     FirebaseAuth.getInstance()
 }.onFailure { err ->
     CrashReporter.logBreadcrumb(TAG, "FirebaseAuth unavailable: ${err.message}")

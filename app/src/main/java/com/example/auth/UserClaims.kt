@@ -1,6 +1,8 @@
 package com.example.auth
 
+import android.content.Context
 import com.example.core.CrashReporter
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.tasks.await
 
@@ -18,8 +20,18 @@ data class UserClaims(
 object UserClaimsManager {
     private const val TAG = "UserClaimsManager"
 
-    suspend fun refreshClaims(): UserClaims? {
+    suspend fun refreshClaims(context: Context? = null): UserClaims? {
         return try {
+            val hasFirebase = if (context != null) {
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context)
+                }
+                FirebaseApp.getApps(context).isNotEmpty()
+            } else {
+                runCatching { FirebaseApp.getInstance() }.isSuccess
+            }
+            if (!hasFirebase) return null
+
             val user = FirebaseAuth.getInstance().currentUser ?: return null
             val tokenResult = user.getIdToken(true).await()
             val claims = tokenResult.claims

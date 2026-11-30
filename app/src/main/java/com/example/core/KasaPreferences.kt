@@ -4,10 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.security.KeyStore
 
 /**
- * Provides EncryptedSharedPreferences backed by Android Keystore MasterKey.
- * All application preferences and cached credentials are encrypted at rest.
+ * Provides EncryptedSharedPreferences backed by Android Keystore MasterKey with automatic fallback recovery on corruption.
  */
 object KasaPreferences {
     private const val PREFS_FILE_NAME = "kasa_nova_encrypted_prefs"
@@ -19,18 +19,40 @@ object KasaPreferences {
         return instance ?: synchronized(this) {
             instance ?: run {
                 val appContext = context.applicationContext
-                val masterKey = MasterKey.Builder(appContext)
-                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                    .build()
-
-                EncryptedSharedPreferences.create(
-                    appContext,
-                    PREFS_FILE_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                ).also { instance = it }
+                try {
+                    createEncryptedPrefs(appContext).also { instance = it }
+                } catch (e: Exception) {
+                    reset(appContext)
+                    createEncryptedPrefs(appContext).also { instance = it }
+                }
             }
         }
+    }
+
+    internal fun reset(context: Context) {
+        val appContext = context.applicationContext
+        instance = null
+        runCatching {
+            appContext.deleteSharedPreferences(PREFS_FILE_NAME)
+            val keyStore = KeyStore.getInstance("AndroidKeyStore")
+            keyStore.load(null)
+            if (keyStore.containsAlias("_androidx_security_master_key_")) {
+                keyStore.deleteEntry("_androidx_security_master_key_")
+            }
+        }
+    }
+
+    private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+
+        return EncryptedSharedPreferences.create(
+            context,
+            PREFS_FILE_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
     }
 }

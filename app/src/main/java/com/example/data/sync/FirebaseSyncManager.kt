@@ -78,6 +78,7 @@ class FirebaseSyncManager(
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
+        if (FirebaseApp.getApps(context).isEmpty()) return@runCatching null
         FirebaseAuth.getInstance()
     }.onFailure { err ->
         CrashReporter.logBreadcrumb(TAG, "FirebaseAuth unavailable: ${err.message}")
@@ -87,6 +88,7 @@ class FirebaseSyncManager(
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
+        if (FirebaseApp.getApps(context).isEmpty()) return@runCatching null
         FirebaseFirestore.getInstance()
     }.onFailure { err ->
         CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
@@ -96,6 +98,7 @@ class FirebaseSyncManager(
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
+        if (FirebaseApp.getApps(context).isEmpty()) return@runCatching null
         FirebaseFunctions.getInstance()
     }.onFailure { err ->
         CrashReporter.logBreadcrumb(TAG, "FirebaseFunctions unavailable: ${err.message}")
@@ -113,16 +116,20 @@ class FirebaseSyncManager(
 
     fun isCloudSignedIn(): Boolean = runCatching { getAuthOrNull()?.currentUser != null }.getOrDefault(false)
 
-    suspend fun getActiveShopId(): String? {
+    suspend fun getActiveShopId(): String? = try {
         val user = getAuthOrNull()?.currentUser ?: return null
         val token = user.getIdToken(false).await()
         var shopId = token.claims["shopId"] as? String
-        if (shopId.isNullOrBlank()) {
-            // Force refresh to fetch updated claims
+        if (shopId.isNullOrBlank() && isOnline()) {
             val freshToken = user.getIdToken(true).await()
             shopId = freshToken.claims["shopId"] as? String
         }
-        return shopId
+        shopId
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        CrashReporter.logBreadcrumb(TAG, "getActiveShopId skipped: ${e.message}")
+        null
     }
 
     private fun mapFunctionsError(e: Throwable): String {
@@ -355,12 +362,15 @@ class FirebaseSyncManager(
 
     suspend fun syncPendingData(): Result<SyncReport> = withContext(Dispatchers.IO) {
         if (!isOnline()) {
-            return@withContext Result.failure(IllegalStateException("Appareil hors ligne (mode Room local)"))
+            return@withContext Result.failure(IllegalStateException("Appareil hors ligne — mode Local-only actif (Room)."))
+        }
+        if (!isFirebaseAvailable()) {
+            return@withContext Result.failure(IllegalStateException("Firebase indisponible — fonctionnement en mode Local-only."))
         }
         val user = getAuthOrNull()?.currentUser
             ?: return@withContext Result.failure(IllegalStateException("Non authentifié"))
         val db = getFirestoreOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Base Firestore indisponible"))
+            ?: return@withContext Result.failure(IllegalStateException("Firebase indisponible — fonctionnement en mode Local-only."))
         val shopId = getActiveShopId()
             ?: return@withContext Result.failure(IllegalStateException("Boutique non assignée. En attente d'approbation."))
 

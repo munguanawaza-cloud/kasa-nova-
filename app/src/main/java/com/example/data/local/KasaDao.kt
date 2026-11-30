@@ -185,3 +185,60 @@ interface ChatDao {
     @Query("UPDATE chat_messages SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
 }
+
+@Dao
+interface TransactionDao {
+    @Insert
+    suspend fun insertTransaction(transaction: TransactionEntity)
+
+    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
+    fun getAllTransactions(): Flow<List<TransactionEntity>>
+
+    // Actual USD liquidity = (Sales + Collections) - Expenses
+    @Query(
+        """
+        SELECT COALESCE(SUM(CASE WHEN type = 'EXPENSE' THEN -amount ELSE amount END), 0.0)
+        FROM transactions
+        WHERE currency = 'USD'
+        """
+    )
+    fun getCashBalanceUSD(): Flow<Double?>
+
+    // Actual CDF liquidity = (Sales + Collections) - Expenses
+    @Query(
+        """
+        SELECT COALESCE(SUM(CASE WHEN type = 'EXPENSE' THEN -amount ELSE amount END), 0.0)
+        FROM transactions
+        WHERE currency = 'CDF'
+        """
+    )
+    fun getCashBalanceCDF(): Flow<Double?>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE type = 'SALE' AND currency = 'USD'")
+    fun getTotalSalesUSD(): Flow<Double?>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE type = 'EXPENSE' AND currency = 'USD'")
+    fun getTotalExpensesUSD(): Flow<Double?>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE type = 'SALE' AND currency = 'CDF'")
+    fun getTotalSalesCDF(): Flow<Double?>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE type = 'EXPENSE' AND currency = 'CDF'")
+    fun getTotalExpensesCDF(): Flow<Double?>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE type = 'COLLECTION' AND currency = 'USD'")
+    fun getTotalCollectionsUSD(): Flow<Double?>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE type = 'COLLECTION' AND currency = 'CDF'")
+    fun getTotalCollectionsCDF(): Flow<Double?>
+
+    @Query("SELECT * FROM transactions WHERE currency = :currency ORDER BY timestamp DESC")
+    fun getTransactionsByCurrency(currency: CurrencyType): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE syncStatus = 'PENDING'")
+    suspend fun getPendingTransactions(): List<TransactionEntity>
+
+    @Query("UPDATE transactions SET syncStatus = 'SYNCED' WHERE id IN (:ids)")
+    suspend fun markTransactionsSynced(ids: List<Long>)
+}
+

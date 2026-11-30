@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
-import com.example.data.local.AppDatabase
 import com.example.data.local.KasaDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,7 +19,7 @@ enum class KasaSqliteDbTarget(val dbName: String, val labelFr: String, val label
         labelAr = "القاعدة الرئيسية (المبيعات والمخزون والعملاء)"
     ),
     CASH_FLOW(
-        dbName = "kasa_nova_db",
+        dbName = "kasa_nova_offline.db",
         labelFr = "Base Trésorerie (Transactions Cash-Flow)",
         labelAr = "قاعدة التدفقات النقدية (Transactions)"
     )
@@ -28,17 +27,9 @@ enum class KasaSqliteDbTarget(val dbName: String, val labelFr: String, val label
 
 object SqliteExporter {
 
-    private fun checkpointDatabase(context: Context, target: KasaSqliteDbTarget) {
-        when (target) {
-            KasaSqliteDbTarget.MAIN_OFFLINE -> {
-                val db = KasaDatabase.getInstance(context).openHelper.writableDatabase
-                db.query("PRAGMA wal_checkpoint(FULL)").use { /* flush WAL */ }
-            }
-            KasaSqliteDbTarget.CASH_FLOW -> {
-                val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
-                db.query("PRAGMA wal_checkpoint(FULL)").use { /* flush WAL */ }
-            }
-        }
+    private fun checkpointDatabase(context: Context, @Suppress("UNUSED_PARAMETER") target: KasaSqliteDbTarget) {
+        val db = KasaDatabase.getInstance(context).openHelper.writableDatabase
+        db.query("PRAGMA wal_checkpoint(FULL)").use { /* flush WAL */ }
     }
 
     fun suggestedFileName(target: KasaSqliteDbTarget): String {

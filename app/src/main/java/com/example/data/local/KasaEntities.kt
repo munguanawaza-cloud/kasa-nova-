@@ -128,3 +128,24 @@ data class ChatEntity(
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
+
+enum class TransactionType { SALE, COLLECTION, EXPENSE }
+enum class CurrencyType { USD, CDF }
+enum class PaymentChannel { CASH_USD, CASH_CDF, MOBILE_MONEY, BANK_TRANSFER }
+enum class SyncStatus { PENDING, SYNCED }
+
+@Entity(tableName = "transactions")
+data class TransactionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val type: TransactionType,
+    val amount: Double,
+    val currency: CurrencyType,
+    val paymentChannel: PaymentChannel,
+    val customerName: String? = null,
+    val costOfGoods: Double? = null,
+    val description: String? = null,
+    val timestamp: Long = System.currentTimeMillis(),
+    val syncStatus: SyncStatus = SyncStatus.PENDING
+)
+

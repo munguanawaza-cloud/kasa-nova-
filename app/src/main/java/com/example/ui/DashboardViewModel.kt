@@ -4,8 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.CrashReporter
-import com.example.data.local.AppDatabase
 import com.example.data.local.CurrencyType
+import com.example.data.local.KasaDatabase
 import com.example.data.local.PaymentChannel
 import com.example.data.local.SyncStatus
 import com.example.data.local.TransactionDao
@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 class DashboardViewModel(application: Application) : AndroidViewModel(application) {
 
     private val transactionDao: TransactionDao =
-        AppDatabase.getDatabase(application).transactionDao()
+        KasaDatabase.getInstance(application).transactionDao()
 
     val cashBalanceUsd: StateFlow<Double> = transactionDao.getCashBalanceUSD()
         .map { it ?: 0.0 }

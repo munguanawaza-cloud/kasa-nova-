@@ -264,7 +264,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshUserClaims() {
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingClaims = true) }
-            val claims = com.example.auth.UserClaimsManager.refreshClaims()
+            val claims = com.example.auth.UserClaimsManager.refreshClaims(getApplication())
             val isPending = claims != null && claims.isPendingApproval
             _uiState.update {
                 it.copy(
