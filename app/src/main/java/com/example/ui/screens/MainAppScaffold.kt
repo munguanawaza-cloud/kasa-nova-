@@ -420,7 +420,8 @@ fun MainAppScaffold(
                                     onNavigateCashFlow = { navController.navigate(KasaRoutes.ROUTE_CASH_FLOW) },
                                     onNavigateLeadFinder = { navController.navigate(KasaRoutes.ROUTE_LEAD_FINDER) },
                                     onNavigateAuth = { navController.navigate(KasaRoutes.ROUTE_AUTH) },
-                                    onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) }
+                                    onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) },
+                                    onToggleWorkShift = kasaViewModel::toggleWorkShift
                                 )
                             }
                             composable(KasaRoutes.ROUTE_CASH_FLOW) {
@@ -448,10 +449,12 @@ fun MainAppScaffold(
                                     onAdjustStock = kasaViewModel::adjustStock
                                 )
                             }
-                            composable(KasaRoutes.ROUTE_COLLECTIONS) {
+                                composable(KasaRoutes.ROUTE_COLLECTIONS) {
                                 CollectionsScreen(
                                     state = state,
-                                    onReceivePayment = kasaViewModel::receiveInstallmentPayment
+                                    onReceivePayment = { sale, amount, channel, onSuccess, onError ->
+                                        kasaViewModel.receiveInstallmentPayment(sale, amount, channel, onSuccess, onError)
+                                    }
                                 )
                             }
                             composable(KasaRoutes.ROUTE_CRM) {
@@ -464,7 +467,8 @@ fun MainAppScaffold(
                                 CashVaultScreen(
                                     state = state,
                                     onCreateCashDrop = kasaViewModel::createCashDrop,
-                                    onConfirmCashDropOtp = kasaViewModel::confirmCashDropOtp
+                                    onConfirmCashDropOtp = kasaViewModel::confirmCashDropOtp,
+                                    onSubmitReconciliation = kasaViewModel::submitCashReconciliation
                                 )
                             }
                             composable(KasaRoutes.ROUTE_CHAT) {

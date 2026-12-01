@@ -7,14 +7,18 @@ import com.example.ai.AiLeadProfile
 import com.example.ai.AiQuickAction
 import com.example.ai.KasaAiManager
 import com.example.core.CrashReporter
+import com.example.data.CashReconciliationRecord
 import com.example.data.InstallmentPaymentOutcome
 import com.example.data.KasaOfflineRepository
+import com.example.data.OperationalMetricsStore
 import com.example.data.firebase.KasaFirebaseService
+import com.example.data.local.ChatEntity
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.KasaDatabase
+import com.example.data.local.PaymentChannel
 import com.example.data.local.PaymentEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
@@ -23,11 +27,13 @@ import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
 import com.example.scan.Confirmed
+import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,7 +89,17 @@ data class KasaUiState(
     val isSearchingLeads: Boolean = false,
     val leadSearchError: String? = null,
     val generatingPitchLeadIds: Set<String> = emptySet(),
-    val savedLeadIds: Set<String> = emptySet()
+    val savedLeadIds: Set<String> = emptySet(),
+    val todayGrossProfitUsd: Double = 0.0,
+    val todayExpensesUsd: Double = 0.0,
+    val todayGrossProfitCdf: Double = 0.0,
+    val todayExpensesCdf: Double = 0.0,
+    val isShiftActive: Boolean = false,
+    val activeShiftStartMillis: Long = 0L,
+    val todayWorkedHours: Double = 0.0,
+    val expectedCashUsd: Double = 0.0,
+    val expectedCashCdf: Double = 0.0,
+    val reconciliations: List<CashReconciliationRecord> = emptyList()
 )
 
 class KasaViewModel(application: Application) : AndroidViewModel(application) {
@@ -91,6 +107,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     private val localDb = KasaDatabase.getInstance(application)
     private val syncManager = FirebaseSyncManager(application, localDb)
     private val repository = KasaOfflineRepository(localDb, syncManager)
+    private val operationalStore = OperationalMetricsStore(application)
     private val aiManager by lazy { KasaAiManager() }
 
     private val _uiState = MutableStateFlow(KasaUiState(isOnline = repository.isOnline()))
@@ -106,6 +123,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             isOnline = _uiState.value.isOnline
         )
         observeLocalLedgers()
+        observeOperationalMetrics()
         observeCloudStreams()
         refreshCloudStatus()
     }
@@ -188,6 +206,10 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     todayCollectionsCdf = todayCollectionsCdf,
                     overdueUsd = overdueUsd,
                     overdueCdf = overdueCdf,
+                    todayGrossProfitUsd = todayProfitUsd,
+                    todayExpensesUsd = todayExpensesUsd,
+                    todayGrossProfitCdf = todayProfitCdf,
+                    todayExpensesCdf = todayExpensesCdf,
                     netProfitUsd = todayProfitUsd - todayExpensesUsd,
                     netProfitCdf = todayProfitCdf - todayExpensesCdf,
                     salesBySource = sourceMap,
@@ -621,13 +643,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     fun receiveInstallmentPayment(
         sale: SaleEntity,
         amount: Double,
+        paymentChannel: PaymentChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF,
         onSuccess: (InstallmentPaymentOutcome) -> Unit,
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    repository.receiveInstallmentPayment(sale, amount)
+                    repository.receiveInstallmentPayment(sale, amount, paymentChannel)
                 }
                 result.fold(
                     onSuccess = { outcome ->
@@ -984,6 +1007,128 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "savePotentialLead failed", e)
                 showBanner(e.localizedMessage ?: "Failed to save lead")
+            }
+        }
+    }
+
+    private fun observeOperationalMetrics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                operationalStore.shifts,
+                operationalStore.reconciliations,
+                localDb.transactionDao().getCashBalanceUSD(),
+                localDb.transactionDao().getCashBalanceCDF()
+            ) { _, reconciliations, cashUsd, cashCdf ->
+                val today = TimeUtils.todayKey()
+                val activeShift = operationalStore.getActiveShift(today)
+                val workedHours = operationalStore.computeWorkedHoursForDay(today)
+                Triple(
+                    Triple(activeShift != null, activeShift?.checkInMillis ?: 0L, workedHours),
+                    Pair(cashUsd ?: 0.0, cashCdf ?: 0.0),
+                    reconciliations
+                )
+            }.catch { err ->
+                CrashReporter.recordNonFatal("KasaViewModel", "Operational metrics error", err)
+            }.collect { (shiftTuple, cashPair, reconciliations) ->
+                _uiState.update {
+                    it.copy(
+                        isShiftActive = shiftTuple.first,
+                        activeShiftStartMillis = shiftTuple.second,
+                        todayWorkedHours = shiftTuple.third,
+                        expectedCashUsd = cashPair.first,
+                        expectedCashCdf = cashPair.second,
+                        reconciliations = reconciliations
+                    )
+                }
+            }
+        }
+        // Live ticker every 30s so active shift worked hours stay fresh
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(30_000L)
+                if (_uiState.value.isShiftActive) {
+                    val hours = operationalStore.computeWorkedHoursForDay(TimeUtils.todayKey())
+                    _uiState.update { it.copy(todayWorkedHours = hours) }
+                }
+            }
+        }
+    }
+
+    fun toggleWorkShift() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val today = TimeUtils.todayKey()
+            val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Agent Kolwezi" } ?: "Agent Kolwezi"
+            val role = _uiState.value.userClaims?.role ?: "collector"
+            val isArabic = _uiState.value.language == AppLanguage.AR
+            if (operationalStore.getActiveShift(today) != null) {
+                operationalStore.checkOut()
+                val worked = operationalStore.computeWorkedHoursForDay(today)
+                _uiState.update {
+                    it.copy(
+                        isShiftActive = false,
+                        activeShiftStartMillis = 0L,
+                        todayWorkedHours = worked,
+                        greenToastMessage = if (isArabic) {
+                            "تم إنهاء الدوام (${String.format(java.util.Locale.US, "%.2f", worked)} ساعة)"
+                        } else {
+                            "Fin de service enregistrée (${String.format(java.util.Locale.US, "%.2f", worked)} h)"
+                        }
+                    )
+                }
+            } else {
+                val shift = operationalStore.checkIn(userName = actor, role = role)
+                _uiState.update {
+                    it.copy(
+                        isShiftActive = true,
+                        activeShiftStartMillis = shift.checkInMillis,
+                        todayWorkedHours = operationalStore.computeWorkedHoursForDay(today),
+                        greenToastMessage = if (isArabic) {
+                            "تم تسجيل بدء الدوام بنجاح"
+                        } else {
+                            "Prise de service enregistrée"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitCashReconciliation(actualUsd: Double, actualCdf: Double, note: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val stateSnap = _uiState.value
+                val actor = stateSnap.userClaims?.email?.substringBefore("@")?.ifBlank { "Caissier" } ?: "Caissier"
+                val record = operationalStore.saveReconciliation(
+                    userName = actor,
+                    expectedUsd = stateSnap.expectedCashUsd,
+                    actualUsd = actualUsd,
+                    expectedCdf = stateSnap.expectedCashCdf,
+                    actualCdf = actualCdf,
+                    note = note
+                )
+                val now = TimeUtils.nowMillis()
+                localDb.chatDao().insert(
+                    ChatEntity(
+                        remoteId = "reconcile_${record.id}",
+                        senderRole = "OWNER",
+                        senderName = actor,
+                        text = "[CAISSE] Clôture ${record.status.name} | USD: attendu=${record.expectedUsd}, réel=${record.actualUsd} (écart=${record.differenceUsd}) | CDF: attendu=${record.expectedCdf}, réel=${record.actualCdf} (écart=${record.differenceCdf}). ${if (record.note.isNotBlank()) "Note: ${record.note}" else ""}",
+                        createdAt = now,
+                        isSynced = false
+                    )
+                )
+                val isArabic = stateSnap.language == AppLanguage.AR
+                val statusMsg = if (record.status == ReconciliationStatus.MATCHED) {
+                    if (isArabic) "مطابقة الصندوق ناجحة (متطابق)" else "Rapprochement Caisse: CONFORME"
+                } else {
+                    if (isArabic) "تم تسجيل مطابقة الصندوق مع وجود فارق" else "Rapprochement Caisse enregistré avec ÉCART"
+                }
+                _uiState.update { it.copy(greenToastMessage = statusMsg) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "submitCashReconciliation failed", e)
+                showBanner(e.localizedMessage ?: "Reconciliation failed")
             }
         }
     }

@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
@@ -31,6 +33,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -64,6 +69,8 @@ import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.CustomerStatus
+import com.example.data.local.PaymentEntity
+import com.example.data.local.SaleEntity
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.PromiseAmber
@@ -343,69 +350,74 @@ fun CrmScreen(
 
     if (selectedProfile != null) {
         val cust = selectedProfile!!
-        val customerSales = state.sales.filter { it.customerId == cust.id }
-        val latestSale = customerSales.maxByOrNull { it.createdAt }
-        AlertDialog(
-            onDismissRequest = { selectedProfile = null },
-            title = { Text("${strings.customerProfileTitle}: ${cust.name}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${strings.phone}: ${cust.phone}")
-                    Text("${strings.address}: ${cust.address}")
-                    Text("${strings.customerSourceLabel}: ${cust.source}")
-                    Text(
-                        text = "${strings.loyaltyPointsLabel}: ${cust.loyaltyPoints} pts",
-                        color = SovereignGold,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (isArabic) "المشتريات / المبيعات: ${customerSales.size}" else "Achats / Ventes: ${customerSales.size}",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    customerSales.take(3).forEach { s ->
-                        Text(
-                            text = "• ${s.productName} (${formatCurrency(s.totalPrice, s.currency)})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                val pdfFile = PdfGenerator.generateInvoicePdf(
-                                    context = context,
-                                    clientName = cust.name,
-                                    productName = latestSale?.productName ?: "Article / Service KASA NOVA",
-                                    totalAmount = latestSale?.totalPrice ?: 0.0,
-                                    paidAmount = latestSale?.paidAmount ?: 0.0,
-                                    currency = latestSale?.currency ?: CurrencyCode.CDF
-                                )
-                                PdfGenerator.sharePdf(context, pdfFile)
-                            }.onFailure { err ->
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        err.localizedMessage ?: if (isArabic) "تعذر إصدار الفاتورة" else "Erreur PDF"
-                                    )
-                                }
-                            }
-                        }
-                    ) {
-                        Text(if (isArabic) "إصدار فاتورة" else "Facture PDF")
-                    }
-                    Button(onClick = { openDialer(context, cust.phone) }) {
-                        Text(strings.callCustomer)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { selectedProfile = null }) {
-                    Text(strings.cancel)
-                }
+        val customerSales = remember(state.sales, cust.id) {
+            state.sales.filter { it.customerId == cust.id }
+        }
+        val customerPayments = remember(state.payments, customerSales, cust.name) {
+            state.payments.filter { p ->
+                customerSales.any { s -> s.id == p.saleId } || p.customerName.equals(cust.name, ignoreCase = true)
             }
+        }
+        CustomerAccountDialog(
+            customer = cust,
+            sales = customerSales,
+            payments = customerPayments,
+            isArabic = isArabic,
+            onDismiss = { selectedProfile = null },
+            onShareInvoicePdf = { sale ->
+                runCatching {
+                    val file = PdfGenerator.generateSaleInvoicePdfFile(context, sale, cust)
+                    PdfGenerator.sharePdf(context, file, "Facture KASA NOVA #KN-${sale.id}")
+                }.onFailure { err ->
+                    scope.launch { snackbarHostState.showSnackbar(err.localizedMessage ?: "Erreur PDF") }
+                }
+            },
+            onShareInvoiceWhatsApp = { sale ->
+                val waMsg = PdfGenerator.formatInvoiceWhatsAppMessage(sale, cust)
+                openWhatsAppMessage(context, cust.phone, waMsg)
+            },
+            onShareReceiptPdf = { payment ->
+                val relatedSale = customerSales.find { it.id == payment.saleId }
+                runCatching {
+                    val file = PdfGenerator.generatePaymentReceiptPdf(
+                        context = context,
+                        payment = payment,
+                        sale = relatedSale,
+                        customer = cust,
+                        balanceBefore = (relatedSale?.remainingAmount ?: 0.0) + payment.amount,
+                        balanceAfter = relatedSale?.remainingAmount ?: 0.0,
+                        paymentMethod = "Espèces / Cash"
+                    )
+                    PdfGenerator.sharePdf(context, file, "Reçu de Paiement KASA NOVA #REC-${payment.id}")
+                }.onFailure { err ->
+                    scope.launch { snackbarHostState.showSnackbar(err.localizedMessage ?: "Erreur PDF") }
+                }
+            },
+            onShareReceiptWhatsApp = { payment ->
+                val relatedSale = customerSales.find { it.id == payment.saleId }
+                val waMsg = PdfGenerator.formatPaymentReceiptWhatsAppMessage(
+                    payment = payment,
+                    sale = relatedSale,
+                    customer = cust,
+                    balanceBefore = (relatedSale?.remainingAmount ?: 0.0) + payment.amount,
+                    balanceAfter = relatedSale?.remainingAmount ?: 0.0,
+                    paymentMethod = "Espèces / Cash"
+                )
+                openWhatsAppMessage(context, cust.phone, waMsg)
+            },
+            onShareStatementPdf = {
+                runCatching {
+                    val file = PdfGenerator.generateCustomerStatementPdf(context, cust, customerSales, customerPayments)
+                    PdfGenerator.sharePdf(context, file, "Relevé de Compte Client KASA NOVA")
+                }.onFailure { err ->
+                    scope.launch { snackbarHostState.showSnackbar(err.localizedMessage ?: "Erreur PDF") }
+                }
+            },
+            onShareStatementWhatsApp = {
+                val waMsg = PdfGenerator.formatStatementWhatsAppMessage(cust, customerSales, customerPayments)
+                openWhatsAppMessage(context, cust.phone, waMsg)
+            },
+            onCall = { openDialer(context, cust.phone) }
         )
     }
 
@@ -524,6 +536,285 @@ private fun AddCustomerDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(strings.cancel) }
+        }
+    )
+}
+
+@Composable
+private fun CustomerAccountDialog(
+    customer: CustomerEntity,
+    sales: List<SaleEntity>,
+    payments: List<PaymentEntity>,
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onShareInvoicePdf: (SaleEntity) -> Unit,
+    onShareInvoiceWhatsApp: (SaleEntity) -> Unit,
+    onShareReceiptPdf: (PaymentEntity) -> Unit,
+    onShareReceiptWhatsApp: (PaymentEntity) -> Unit,
+    onShareStatementPdf: () -> Unit,
+    onShareStatementWhatsApp: () -> Unit,
+    onCall: () -> Unit
+) {
+    var selectedTab by remember { mutableStateOf(0) }
+    val usdSales = remember(sales) { sales.filter { it.currency == CurrencyCode.USD } }
+    val cdfSales = remember(sales) { sales.filter { it.currency == CurrencyCode.CDF } }
+    val totalPurchasesUsd = usdSales.sumOf { it.totalPrice }
+    val totalPaidUsd = usdSales.sumOf { it.paidAmount }
+    val remainingUsd = usdSales.sumOf { it.remainingAmount }
+
+    val totalPurchasesCdf = cdfSales.sumOf { it.totalPrice }
+    val totalPaidCdf = cdfSales.sumOf { it.paidAmount }
+    val remainingCdf = cdfSales.sumOf { it.remainingAmount }
+
+    val overdueCount = remember(sales) {
+        sales.count { it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, TimeUtils.nowMillis()) && it.remainingAmount > 0.0 }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = customer.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = SovereignGold
+                    )
+                    Text(
+                        text = "${customer.address} · ${customer.phone}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onCall, modifier = Modifier.testTag("account_dialog_call_button")) {
+                        Icon(Icons.Filled.Call, contentDescription = "Appeler", tint = UsdEmerald)
+                    }
+                }
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(480.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Financial Status Summary Cards (Separated USD and CDF)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isArabic) "ملخص الحساب المالي (فصل كامل USD و CDF)" else "Situation Financière (USD & CDF Isolés)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = SovereignGold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // USD Box
+                                Card(
+                                    modifier = Modifier.weight(1f),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("USD ($)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = UsdEmerald)
+                                        Text("Achats: ${formatUsd(totalPurchasesUsd)}", style = MaterialTheme.typography.bodySmall)
+                                        Text("Payé: ${formatUsd(totalPaidUsd)}", style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            text = "Reste: ${formatUsd(remainingUsd)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (remainingUsd > 0.0) SovereignGold else UsdEmerald
+                                        )
+                                    }
+                                }
+
+                                // CDF Box
+                                Card(
+                                    modifier = Modifier.weight(1f),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("CDF (FC)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        Text("Achats: ${formatCdf(totalPurchasesCdf)}", style = MaterialTheme.typography.bodySmall)
+                                        Text("Payé: ${formatCdf(totalPaidCdf)}", style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            text = "Reste: ${formatCdf(remainingCdf)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (remainingCdf > 0.0) SovereignGold else UsdEmerald
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (overdueCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(com.example.ui.theme.OverdueCrimsonContainer)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isArabic) "تنبيه: يوجد $overdueCount أقساط متأخرة عن موعد الاستحقاق" else "Attention : $overdueCount échéance(s) en retard de paiement",
+                                        color = com.example.ui.theme.OverdueCrimson,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Statement Export Actions
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onShareStatementPdf,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("account_statement_pdf_btn")
+                        ) {
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = SovereignGold, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isArabic) "كشف PDF" else "Relevé PDF", style = MaterialTheme.typography.labelSmall, color = SovereignGold)
+                        }
+                        OutlinedButton(
+                            onClick = onShareStatementWhatsApp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("account_statement_wa_btn")
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = null, tint = UsdEmerald, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isArabic) "كشف واتساب" else "Relevé WA", style = MaterialTheme.typography.labelSmall, color = UsdEmerald)
+                        }
+                    }
+                }
+
+                // Navigation Tabs
+                item {
+                    TabRow(selectedTabIndex = selectedTab) {
+                        Tab(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            text = { Text(if (isArabic) "الفواتير (${sales.size})" else "Factures (${sales.size})") }
+                        )
+                        Tab(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            text = { Text(if (isArabic) "الإيصالات (${payments.size})" else "Reçus (${payments.size})") }
+                        )
+                    }
+                }
+
+                if (selectedTab == 0) {
+                    if (sales.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (isArabic) "لا توجد مبيعات مسجلة لهذا العميل." else "Aucune facture enregistrée pour ce client.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
+                    } else {
+                        items(sales, key = { it.id }) { sale ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("#KN-${sale.id} · ${TimeUtils.formatDateOnly(sale.createdAt)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                        CurrencyBadge(sale.currency)
+                                    }
+                                    Text("${sale.productName} (x${sale.quantity})", style = MaterialTheme.typography.bodySmall)
+                                    Text("Total: ${formatCurrency(sale.totalPrice, sale.currency)} | Reste: ${formatCurrency(sale.remainingAmount, sale.currency)}", style = MaterialTheme.typography.bodySmall, color = SovereignGold, fontWeight = FontWeight.SemiBold)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(onClick = { onShareInvoiceWhatsApp(sale) }) {
+                                            Text("WhatsApp", color = UsdEmerald, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        TextButton(onClick = { onShareInvoicePdf(sale) }) {
+                                            Text("PDF", color = SovereignGold, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (payments.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (isArabic) "لا توجد إيصالات تحصيل لهذا العميل." else "Aucun reçu de paiement enregistré.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
+                    } else {
+                        items(payments, key = { it.id }) { payment ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("#REC-${payment.id} · ${TimeUtils.formatDateOnly(payment.paymentDate)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                        CurrencyBadge(payment.currency)
+                                    }
+                                    Text("Montant: ${formatCurrency(payment.amount, payment.currency)}", style = MaterialTheme.typography.bodySmall, color = UsdEmerald, fontWeight = FontWeight.Bold)
+                                    if (payment.discountApplied > 0.0) {
+                                        Text("Remise: ${formatCurrency(payment.discountApplied, payment.currency)}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(onClick = { onShareReceiptWhatsApp(payment) }) {
+                                            Text("WhatsApp", color = UsdEmerald, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        TextButton(onClick = { onShareReceiptPdf(payment) }) {
+                                            Text("PDF", color = SovereignGold, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                modifier = Modifier.testTag("close_account_dialog_button")
+            ) {
+                Text(if (isArabic) "إغلاق" else "Fermer")
+            }
         }
     )
 }

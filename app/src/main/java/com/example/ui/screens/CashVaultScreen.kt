@@ -19,19 +19,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockReset
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,20 +62,28 @@ import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.PromiseAmberContainer
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.SovereignGoldContainer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldContainer
 import com.example.utils.BiometricHelper
+import com.example.utils.OperationalAnalytics
+import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
 
 @Composable
 fun CashVaultScreen(
     state: KasaUiState,
     onCreateCashDrop: (amount: Double, currency: String, agentName: String, note: String) -> Unit,
-    onConfirmCashDropOtp: (drop: CashDropRecord, enteredOtp: String) -> Unit
+    onConfirmCashDropOtp: (drop: CashDropRecord, enteredOtp: String) -> Unit,
+    onSubmitReconciliation: (actualUsd: Double, actualCdf: Double, note: String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val strings = LocalKasaStrings.current
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var showReconciliationDialog by remember { mutableStateOf(false) }
 
     var amountText by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf(CurrencyCode.USD) }
@@ -90,6 +103,134 @@ fun CashVaultScreen(
                 color = SovereignGold,
                 fontWeight = FontWeight.Bold
             )
+        }
+
+        // Cash Reconciliation Card (Expected vs Actual USD & CDF)
+        item {
+            val latestRec = state.reconciliations.firstOrNull()
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = androidx.compose.foundation.BorderStroke(1.dp, SovereignGold.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("cash_reconciliation_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AccountBalance,
+                                contentDescription = "Cash Reconciliation",
+                                tint = SovereignGold
+                            )
+                            Text(
+                                text = if (isArabic) "مطابقة الصندوق (USD / CDF)" else "Rapprochement Caisse",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SovereignGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (latestRec != null) {
+                            val matched = latestRec.status == ReconciliationStatus.MATCHED
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (matched) UsdEmeraldContainer else MaterialTheme.colorScheme.errorContainer)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (matched) {
+                                        if (isArabic) "متطابق" else "MATCHED"
+                                    } else {
+                                        if (isArabic) "فارق" else "DISCREPANCY"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (matched) UsdEmerald else OverdueCrimson,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = if (isArabic) "المتوقع USD" else "Attendu USD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UsdEmerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = formatCurrency(state.expectedCashUsd, CurrencyCode.USD),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = if (isArabic) "المتوقع CDF" else "Attendu CDF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CdfCobalt,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = formatCurrency(state.expectedCashCdf, CurrencyCode.CDF),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (latestRec != null) {
+                        Text(
+                            text = if (isArabic) {
+                                "آخر مطابقة (${latestRec.dateKey}): الفارق USD = ${formatCurrency(latestRec.differenceUsd, CurrencyCode.USD)} | CDF = ${formatCurrency(latestRec.differenceCdf, CurrencyCode.CDF)}"
+                            } else {
+                                "Dernier (${latestRec.dateKey}): Écart USD = ${formatCurrency(latestRec.differenceUsd, CurrencyCode.USD)} | CDF = ${formatCurrency(latestRec.differenceCdf, CurrencyCode.CDF)}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showReconciliationDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_reconciliation_dialog_button")
+                    ) {
+                        Text(
+                            text = if (isArabic) "إجراء مطابقة الصندوق الآن" else "Effectuer Rapprochement Caisse",
+                            color = SovereignGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
 
         // Agent Cash Drop Form -> Requires BiometricPrompt before submission
@@ -369,5 +510,122 @@ fun CashVaultScreen(
                 }
             }
         }
+    }
+
+    if (showReconciliationDialog) {
+        var actualUsdText by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", state.expectedCashUsd)) }
+        var actualCdfText by remember { mutableStateOf(String.format(java.util.Locale.US, "%.0f", state.expectedCashCdf)) }
+        var recNote by remember { mutableStateOf("") }
+
+        val actualUsd = actualUsdText.toDoubleOrNull() ?: 0.0
+        val actualCdf = actualCdfText.toDoubleOrNull() ?: 0.0
+        val eval = OperationalAnalytics.evaluateReconciliation(
+            expectedUsd = state.expectedCashUsd,
+            actualUsd = actualUsd,
+            expectedCdf = state.expectedCashCdf,
+            actualCdf = actualCdf
+        )
+
+        AlertDialog(
+            onDismissRequest = { showReconciliationDialog = false },
+            title = {
+                Text(
+                    text = if (isArabic) "مطابقة الصندوق اليومي" else "Rapprochement de Caisse",
+                    color = SovereignGold,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isArabic) {
+                            "المتوقع: ${formatCurrency(state.expectedCashUsd, CurrencyCode.USD)} | ${formatCurrency(state.expectedCashCdf, CurrencyCode.CDF)}"
+                        } else {
+                            "Attendu : ${formatCurrency(state.expectedCashUsd, CurrencyCode.USD)} | ${formatCurrency(state.expectedCashCdf, CurrencyCode.CDF)}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = actualUsdText,
+                        onValueChange = { actualUsdText = it },
+                        label = { Text(if (isArabic) "الرصيد الفعلي (USD)" else "Montant Réel (USD)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reconcile_actual_usd_input")
+                    )
+                    OutlinedTextField(
+                        value = actualCdfText,
+                        onValueChange = { actualCdfText = it },
+                        label = { Text(if (isArabic) "الرصيد الفعلي (CDF)" else "Montant Réel (CDF)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reconcile_actual_cdf_input")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (eval.status == ReconciliationStatus.MATCHED) UsdEmeraldContainer
+                                else MaterialTheme.colorScheme.errorContainer
+                            )
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (eval.status == ReconciliationStatus.MATCHED) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = if (eval.status == ReconciliationStatus.MATCHED) UsdEmerald else OverdueCrimson
+                        )
+                        Column {
+                            Text(
+                                text = if (eval.status == ReconciliationStatus.MATCHED) {
+                                    if (isArabic) "الحالة: متطابق تماماً" else "Statut : CONFORME (MATCHED)"
+                                } else {
+                                    if (isArabic) "الحالة: يوجد فارق في الجرد" else "Statut : ÉCART DÉTECTÉ"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (eval.status == ReconciliationStatus.MATCHED) UsdEmerald else OverdueCrimson,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Δ USD: ${formatCurrency(eval.differenceUsd, CurrencyCode.USD)} | Δ CDF: ${formatCurrency(eval.differenceCdf, CurrencyCode.CDF)}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = recNote,
+                        onValueChange = { recNote = it },
+                        label = { Text(if (isArabic) "ملاحظة (اختياري)" else "Justification / Note") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSubmitReconciliation(actualUsd, actualCdf, recNote)
+                        showReconciliationDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                    modifier = Modifier.testTag("confirm_reconciliation_button")
+                ) {
+                    Text(if (isArabic) "اعتماد المطابقة" else "Valider Clôture")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReconciliationDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 }

@@ -11,6 +11,11 @@ import com.example.data.local.ProductCategory
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
+import com.example.data.local.PaymentChannel
+import com.example.data.local.SyncStatus
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
+import com.example.data.local.CurrencyType
 import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
@@ -23,7 +28,8 @@ data class InstallmentPaymentOutcome(
     val netCashPaid: Double,
     val discountApplied: Double,
     val earlyBirdApplied: Boolean,
-    val loyaltyPointsAwarded: Int
+    val loyaltyPointsAwarded: Int,
+    val createdPayment: PaymentEntity? = null
 )
 
 class KasaOfflineRepository(
@@ -189,6 +195,28 @@ class KasaOfflineRepository(
                 loyaltyPointsAwarded = loyaltyAward,
                 dayKey = dayKey
             )
+
+            // Update Transaction Ledger / Cashbox immediately
+            if (paidAmount > 0.0) {
+                runCatching {
+                    val txCurr = if (currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+                    val txChannel = if (currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+                    localDb.transactionDao().insertTransaction(
+                        TransactionEntity(
+                            type = TransactionType.SALE,
+                            amount = paidAmount,
+                            currency = txCurr,
+                            paymentChannel = txChannel,
+                            customerName = customer.name,
+                            costOfGoods = product.unitCost(currency) * quantity,
+                            description = "Vente #${insertedId}: ${product.name} (x$quantity)",
+                            timestamp = now,
+                            syncStatus = SyncStatus.PENDING
+                        )
+                    )
+                }
+            }
+
             Result.success(sale.copy(id = insertedId))
         } catch (e: Exception) {
             Result.failure(e)
@@ -197,7 +225,8 @@ class KasaOfflineRepository(
 
     suspend fun receiveInstallmentPayment(
         sale: SaleEntity,
-        amount: Double
+        amount: Double,
+        paymentChannel: PaymentChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
     ): Result<InstallmentPaymentOutcome> {
         return try {
             require(amount > 0.0) { "Payment must be positive" }
@@ -219,18 +248,35 @@ class KasaOfflineRepository(
                 isSynced = false
             )
             localDb.saleDao().updateSale(updatedSale)
-            localDb.paymentDao().insert(
-                PaymentEntity(
-                    saleId = sale.id,
-                    customerName = sale.customerName,
-                    amount = netCashPaid,
-                    discountApplied = discount,
-                    currency = sale.currency,
-                    paymentDate = now,
-                    dayKey = dayKey,
-                    isSynced = false
-                )
+            val payment = PaymentEntity(
+                saleId = sale.id,
+                customerName = sale.customerName,
+                amount = netCashPaid,
+                discountApplied = discount,
+                currency = sale.currency,
+                paymentDate = now,
+                dayKey = dayKey,
+                isSynced = false
             )
+            val paymentId = localDb.paymentDao().insert(payment)
+            val finalPayment = payment.copy(id = paymentId)
+
+            // Update Transaction Ledger / Cashbox immediately
+            runCatching {
+                val txCurr = if (sale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+                localDb.transactionDao().insertTransaction(
+                    TransactionEntity(
+                        type = TransactionType.COLLECTION,
+                        amount = netCashPaid,
+                        currency = txCurr,
+                        paymentChannel = paymentChannel,
+                        customerName = sale.customerName,
+                        description = "Encaissement #REC-$paymentId vente #${sale.id}: ${sale.productName}",
+                        timestamp = now,
+                        syncStatus = SyncStatus.PENDING
+                    )
+                )
+            }
 
             // V5.0: Reward Loyalty Points when customer pays early
             val pointsAwarded = if (earlyBird) 15 else 0
@@ -244,7 +290,8 @@ class KasaOfflineRepository(
                     netCashPaid = netCashPaid,
                     discountApplied = discount,
                     earlyBirdApplied = earlyBird,
-                    loyaltyPointsAwarded = pointsAwarded
+                    loyaltyPointsAwarded = pointsAwarded,
+                    createdPayment = finalPayment
                 )
             )
         } catch (e: Exception) {
@@ -264,6 +311,45 @@ class KasaOfflineRepository(
                 isSynced = false
             )
         )
+        // Update Transaction Ledger immediately
+        runCatching {
+            val txCurr = if (currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+            val txChannel = if (currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+            localDb.transactionDao().insertTransaction(
+                TransactionEntity(
+                    type = TransactionType.EXPENSE,
+                    amount = amount,
+                    currency = txCurr,
+                    paymentChannel = txChannel,
+                    description = title.trim(),
+                    timestamp = now,
+                    syncStatus = SyncStatus.PENDING
+                )
+            )
+        }
+    }
+
+    suspend fun recordPaymentAuditCancellation(
+        paymentId: Long,
+        reason: String,
+        actorName: String = "Admin / Caissier"
+    ): Result<Unit> {
+        return try {
+            val now = TimeUtils.nowMillis()
+            localDb.chatDao().insert(
+                ChatEntity(
+                    remoteId = "audit_cancel_${paymentId}_$now",
+                    senderRole = "OWNER",
+                    senderName = actorName,
+                    text = "[AUDIT FISCAL] Annulation documentée du reçu #REC-$paymentId. Motif: $reason. Heure: ${TimeUtils.formatDateTime(now)}",
+                    createdAt = now,
+                    isSynced = false
+                )
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun getCustomerById(id: Long): CustomerEntity? = localDb.customerDao().getById(id)

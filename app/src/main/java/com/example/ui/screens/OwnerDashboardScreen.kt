@@ -33,6 +33,9 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -99,7 +102,8 @@ fun OwnerDashboardScreen(
     onNavigateCashFlow: () -> Unit = {},
     onNavigateLeadFinder: () -> Unit = {},
     onNavigateAuth: () -> Unit = {},
-    onNavigateScanReport: () -> Unit = {}
+    onNavigateScanReport: () -> Unit = {},
+    onToggleWorkShift: () -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -308,6 +312,153 @@ fun OwnerDashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(strings.aiModeDailyTarget, color = SovereignGold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Working Hours, Contribution Margin & Hourly Margin Card
+        item {
+            val metrics = remember(
+                state.sales,
+                state.expenses,
+                state.todayWorkedHours
+            ) {
+                com.example.utils.OperationalAnalytics.computeContributionMetrics(
+                    sales = state.sales,
+                    expenses = state.expenses,
+                    dayKey = com.example.utils.TimeUtils.todayKey(),
+                    workedHours = state.todayWorkedHours
+                )
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (state.isShiftActive) UsdEmerald.copy(alpha = 0.6f) else SovereignGold.copy(alpha = 0.35f)
+                ),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.testTag("shift_margin_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = "Working Hours",
+                                tint = if (state.isShiftActive) UsdEmerald else SovereignGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = if (isArabic) "ساعات العمل وهامش المساهمة" else "Heures & Marge de Contribution",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = SovereignGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isArabic) {
+                                        "ساعات اليوم: ${String.format(java.util.Locale.US, "%.2f", metrics.workedHours)} ساعة"
+                                    } else {
+                                        "Heures aujourd'hui : ${String.format(java.util.Locale.US, "%.2f", metrics.workedHours)} h"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onToggleWorkShift,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (state.isShiftActive) OverdueCrimson else UsdEmerald
+                            ),
+                            modifier = Modifier.testTag("toggle_work_shift_button")
+                        ) {
+                            Icon(
+                                imageVector = if (state.isShiftActive) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (state.isShiftActive) {
+                                    if (isArabic) "إنهاء الدوام" else "Sortie"
+                                } else {
+                                    if (isArabic) "بدء الدوام" else "Entrée"
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "USD ($)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UsdEmerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isArabic) "هامش المساهمة: ${formatUsd(metrics.contributionMarginUsd)}" else "Contribution : ${formatUsd(metrics.contributionMarginUsd)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isArabic) "هامش الساعة: ${formatUsd(metrics.hourlyMarginUsd)}/س" else "Marge/h : ${formatUsd(metrics.hourlyMarginUsd)}/h",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SovereignGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "CDF (FC)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CdfCobalt,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isArabic) "هامش المساهمة: ${formatCdf(metrics.contributionMarginCdf)}" else "Contribution : ${formatCdf(metrics.contributionMarginCdf)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isArabic) "هامش الساعة: ${formatCdf(metrics.hourlyMarginCdf)}/س" else "Marge/h : ${formatCdf(metrics.hourlyMarginCdf)}/h",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SovereignGold,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

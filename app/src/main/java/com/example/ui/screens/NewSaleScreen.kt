@@ -139,6 +139,7 @@ fun NewSaleScreen(
     var isGiveawayEntry by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lastCreatedSale by remember { mutableStateOf(state.lastCreatedSale) }
+    var createdSaleDialogData by remember { mutableStateOf<CreatedSaleDialogData?>(null) }
 
     val unitPrice = selectedProduct?.unitPrice(currency) ?: 0.0
     val unitCost = selectedProduct?.unitCost(currency) ?: 0.0
@@ -484,6 +485,10 @@ fun NewSaleScreen(
                             isGiveawayEntry,
                             { created ->
                                 lastCreatedSale = created
+                                runCatching {
+                                    val file = PdfGenerator.generateSaleInvoicePdfFile(context, created, cust)
+                                    createdSaleDialogData = CreatedSaleDialogData(file, created, cust)
+                                }
                             },
                             { err ->
                                 errorMessage = err
@@ -501,14 +506,27 @@ fun NewSaleScreen(
                 }
 
                 if (lastCreatedSale != null) {
+                    val sale = lastCreatedSale!!
+                    val cust = state.customers.find { it.id == sale.customerId }
                     OutlinedButton(
                         onClick = {
-                            val sale = lastCreatedSale ?: return@OutlinedButton
+                            val targetPhone = cust?.phone?.ifBlank { "+243 992 120 772" } ?: "+243 992 120 772"
+                            val waText = PdfGenerator.formatInvoiceWhatsAppMessage(sale, cust)
+                            openWhatsAppMessage(context, targetPhone, waText)
+                        },
+                        modifier = Modifier
+                            .height(52.dp)
+                            .testTag("sale_wa_button")
+                    ) {
+                        Text("WA")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
                                 runCatching {
-                                    val cust = state.customers.find { it.id == sale.customerId }
-                                    val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, cust)
-                                    context.startActivity(PdfGenerator.buildSharePdfIntent(uri))
+                                    val file = PdfGenerator.generateSaleInvoicePdfFile(context, sale, cust)
+                                    PdfGenerator.sharePdf(context, file, "Facture KASA NOVA #KN-${sale.id}")
                                 }.onFailure { err ->
                                     errorMessage = err.localizedMessage ?: "PDF unavailable"
                                 }
@@ -525,6 +543,57 @@ fun NewSaleScreen(
                 }
             }
         }
+    }
+
+    if (createdSaleDialogData != null) {
+        val data = createdSaleDialogData!!
+        AlertDialog(
+            onDismissRequest = { createdSaleDialogData = null },
+            title = {
+                Text(
+                    text = "Facture Créée · #KN-${data.sale.id}",
+                    color = SovereignGold,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Client: ${data.cust.name}", fontWeight = FontWeight.Bold)
+                    Text("Article: ${data.sale.productName} (x${data.sale.quantity})")
+                    Text("Total Facturé: ${formatCurrency(data.sale.totalPrice, data.sale.currency)}", color = SovereignGold, fontWeight = FontWeight.SemiBold)
+                    Text("Montant Payé: ${formatCurrency(data.sale.paidAmount, data.sale.currency)}", color = UsdEmerald, fontWeight = FontWeight.SemiBold)
+                    Text("Reste à Payer: ${formatCurrency(data.sale.remainingAmount, data.sale.currency)}", fontWeight = FontWeight.Bold)
+                    Text("La facture officielle avec QR code de vérification a été générée.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val targetPhone = data.cust.phone.ifBlank { "+243 992 120 772" }
+                            val waText = PdfGenerator.formatInvoiceWhatsAppMessage(data.sale, data.cust)
+                            openWhatsAppMessage(context, targetPhone, waText)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = UsdEmerald)
+                    ) {
+                        Text("WhatsApp Facture")
+                    }
+                    Button(
+                        onClick = {
+                            PdfGenerator.sharePdf(context, data.file, "Facture KASA NOVA #KN-${data.sale.id}")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SovereignGold)
+                    ) {
+                        Text("Partager PDF")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { createdSaleDialogData = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 
     if (showSignatureDialog) {
@@ -779,3 +848,9 @@ fun SignaturePadDialog(
         }
     )
 }
+
+private data class CreatedSaleDialogData(
+    val file: java.io.File,
+    val sale: SaleEntity,
+    val cust: CustomerEntity
+)
