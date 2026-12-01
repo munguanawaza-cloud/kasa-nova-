@@ -11,6 +11,7 @@ import com.example.data.local.SaleType
 import com.example.utils.OperationalAnalytics
 import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -110,7 +111,7 @@ class KasaOperationalMetricsTest {
     }
 
     @Test
-    fun operationalMetricsStoreTracksWorkShiftsAndReconciliations() {
+    fun operationalMetricsStoreTracksWorkShiftsAndReconciliations() = runTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val store = OperationalMetricsStore(context)
         val startMillis = 1_764_000_000_000L

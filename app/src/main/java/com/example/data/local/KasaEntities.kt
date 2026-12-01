@@ -149,3 +149,33 @@ data class TransactionEntity(
     val syncStatus: SyncStatus = SyncStatus.PENDING
 )
 
+@Entity(tableName = "work_shifts")
+data class WorkShiftEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "date_key") val dateKey: String,
+    @ColumnInfo(name = "user_name") val userName: String,
+    val role: String,
+    @ColumnInfo(name = "check_in_millis") val checkInMillis: Long,
+    @ColumnInfo(name = "check_out_millis") val checkOutMillis: Long? = null,
+    val zone: String = "Kolwezi",
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
+
+@Entity(tableName = "cash_reconciliations")
+data class CashReconciliationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "date_key") val dateKey: String,
+    @ColumnInfo(name = "user_name") val userName: String,
+    @ColumnInfo(name = "expected_usd") val expectedUsd: Double,
+    @ColumnInfo(name = "actual_usd") val actualUsd: Double,
+    @ColumnInfo(name = "expected_cdf") val expectedCdf: Double,
+    @ColumnInfo(name = "actual_cdf") val actualCdf: Double,
+    @ColumnInfo(name = "difference_usd") val differenceUsd: Double,
+    @ColumnInfo(name = "difference_cdf") val differenceCdf: Double,
+    val status: String, // MATCHED or DISCREPANCY
+    val note: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
+
+

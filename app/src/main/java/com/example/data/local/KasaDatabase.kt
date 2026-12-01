@@ -45,9 +45,11 @@ class KasaTransactionConverters {
         PaymentEntity::class,
         ExpenseEntity::class,
         ChatEntity::class,
-        TransactionEntity::class
+        TransactionEntity::class,
+        WorkShiftEntity::class,
+        CashReconciliationEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(KasaTransactionConverters::class)
@@ -59,6 +61,8 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun expenseDao(): ExpenseDao
     abstract fun chatDao(): ChatDao
     abstract fun transactionDao(): TransactionDao
+    abstract fun workShiftDao(): WorkShiftDao
+    abstract fun cashReconciliationDao(): CashReconciliationDao
 
     companion object {
         private const val DB_NAME = "kasa_nova_offline.db"

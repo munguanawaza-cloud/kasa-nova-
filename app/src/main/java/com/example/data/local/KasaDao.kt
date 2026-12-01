@@ -242,3 +242,28 @@ interface TransactionDao {
     suspend fun markTransactionsSynced(ids: List<Long>)
 }
 
+@Dao
+interface WorkShiftDao {
+    @Query("SELECT * FROM work_shifts ORDER BY check_in_millis DESC")
+    fun observeAll(): Flow<List<WorkShiftEntity>>
+
+    @Query("SELECT * FROM work_shifts WHERE date_key = :dateKey ORDER BY check_in_millis DESC")
+    suspend fun getByDate(dateKey: String): List<WorkShiftEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(shift: WorkShiftEntity): Long
+
+    @Update
+    suspend fun update(shift: WorkShiftEntity)
+}
+
+@Dao
+interface CashReconciliationDao {
+    @Query("SELECT * FROM cash_reconciliations ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<CashReconciliationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(reconciliation: CashReconciliationEntity): Long
+}
+
+
