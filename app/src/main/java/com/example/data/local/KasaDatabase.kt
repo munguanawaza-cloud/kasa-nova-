@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 class KasaTransactionConverters {
     @TypeConverter
@@ -65,10 +67,178 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun cashReconciliationDao(): CashReconciliationDao
 
     companion object {
-        private const val DB_NAME = "kasa_nova_offline.db"
+        const val DB_NAME = "kasa_nova_offline.db"
 
         @Volatile
         private var INSTANCE: KasaDatabase? = null
+
+        val MIGRATION_1_2: Migration = nonDestructiveMigration(1, 2)
+        val MIGRATION_2_3: Migration = nonDestructiveMigration(2, 3)
+        val MIGRATION_3_4: Migration = nonDestructiveMigration(3, 4)
+        val MIGRATION_4_5: Migration = nonDestructiveMigration(4, 5)
+        val MIGRATION_5_6: Migration = nonDestructiveMigration(5, 6)
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6
+        )
+
+        private fun nonDestructiveMigration(startVersion: Int, endVersion: Int): Migration {
+            return object : Migration(startVersion, endVersion) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    ensureSchemaPreservingData(db)
+                }
+            }
+        }
+
+        private fun ensureSchemaPreservingData(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `customers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `phone` TEXT NOT NULL, `address` TEXT NOT NULL, `gps_lat` REAL NOT NULL, `gps_lng` REAL NOT NULL, `source` TEXT NOT NULL, `status` TEXT NOT NULL, `loyalty_points` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "customers",
+                mapOf(
+                    "gps_lat" to "REAL NOT NULL DEFAULT -10.7167",
+                    "gps_lng" to "REAL NOT NULL DEFAULT 25.4667",
+                    "source" to "TEXT NOT NULL DEFAULT 'WhatsApp'",
+                    "status" to "TEXT NOT NULL DEFAULT 'ACTIVE'",
+                    "loyalty_points" to "INTEGER NOT NULL DEFAULT 0",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0",
+                    "updated_at" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `products` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `category` TEXT NOT NULL, `cost_usd` REAL NOT NULL, `cost_cdf` REAL NOT NULL, `price_usd` REAL NOT NULL, `price_cdf` REAL NOT NULL, `stock_quantity` INTEGER NOT NULL, `video_url` TEXT NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "products",
+                mapOf(
+                    "category" to "TEXT NOT NULL DEFAULT 'Cuisine'",
+                    "cost_usd" to "REAL NOT NULL DEFAULT 0.0",
+                    "cost_cdf" to "REAL NOT NULL DEFAULT 0.0",
+                    "price_usd" to "REAL NOT NULL DEFAULT 0.0",
+                    "price_cdf" to "REAL NOT NULL DEFAULT 0.0",
+                    "stock_quantity" to "INTEGER NOT NULL DEFAULT 0",
+                    "video_url" to "TEXT NOT NULL DEFAULT ''",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0",
+                    "updated_at" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sales` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `customer_id` INTEGER NOT NULL, `product_id` INTEGER NOT NULL, `customer_name` TEXT NOT NULL, `product_name` TEXT NOT NULL, `customer_source` TEXT NOT NULL, `type` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `total_price` REAL NOT NULL, `profit_amount` REAL NOT NULL, `currency` TEXT NOT NULL, `paid_amount` REAL NOT NULL, `remaining_amount` REAL NOT NULL, `due_date` INTEGER NOT NULL, `signature_path` TEXT NOT NULL, `is_giveaway_entry` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "sales",
+                mapOf(
+                    "customer_name" to "TEXT NOT NULL DEFAULT ''",
+                    "product_name" to "TEXT NOT NULL DEFAULT ''",
+                    "customer_source" to "TEXT NOT NULL DEFAULT 'WhatsApp'",
+                    "quantity" to "INTEGER NOT NULL DEFAULT 1",
+                    "profit_amount" to "REAL NOT NULL DEFAULT 0.0",
+                    "due_date" to "INTEGER NOT NULL DEFAULT 0",
+                    "signature_path" to "TEXT NOT NULL DEFAULT ''",
+                    "is_giveaway_entry" to "INTEGER NOT NULL DEFAULT 0",
+                    "day_key" to "TEXT NOT NULL DEFAULT ''",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `payments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` INTEGER NOT NULL, `customer_name` TEXT NOT NULL, `amount` REAL NOT NULL, `discount_applied` REAL NOT NULL, `currency` TEXT NOT NULL, `payment_date` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "payments",
+                mapOf(
+                    "customer_name" to "TEXT NOT NULL DEFAULT ''",
+                    "discount_applied" to "REAL NOT NULL DEFAULT 0.0",
+                    "day_key" to "TEXT NOT NULL DEFAULT ''",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `expenses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `expense_date` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "expenses",
+                mapOf(
+                    "day_key" to "TEXT NOT NULL DEFAULT ''",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `chat_messages` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `sender_role` TEXT NOT NULL, `sender_name` TEXT NOT NULL, `text` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "chat_messages",
+                mapOf(
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `transactions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `type` TEXT NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `paymentChannel` TEXT NOT NULL, `customerName` TEXT, `costOfGoods` REAL, `description` TEXT, `timestamp` INTEGER NOT NULL, `syncStatus` TEXT NOT NULL)"
+            )
+            addMissingColumns(
+                db, "transactions",
+                mapOf(
+                    "customerName" to "TEXT",
+                    "costOfGoods" to "REAL",
+                    "description" to "TEXT",
+                    "timestamp" to "INTEGER NOT NULL DEFAULT 0",
+                    "syncStatus" to "TEXT NOT NULL DEFAULT 'PENDING'"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `work_shifts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `date_key` TEXT NOT NULL, `user_name` TEXT NOT NULL, `role` TEXT NOT NULL, `check_in_millis` INTEGER NOT NULL, `check_out_millis` INTEGER, `zone` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "work_shifts",
+                mapOf(
+                    "zone" to "TEXT NOT NULL DEFAULT 'Kolwezi'",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `cash_reconciliations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `date_key` TEXT NOT NULL, `user_name` TEXT NOT NULL, `expected_usd` REAL NOT NULL, `actual_usd` REAL NOT NULL, `expected_cdf` REAL NOT NULL, `actual_cdf` REAL NOT NULL, `difference_usd` REAL NOT NULL, `difference_cdf` REAL NOT NULL, `status` TEXT NOT NULL, `note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "cash_reconciliations",
+                mapOf(
+                    "note" to "TEXT NOT NULL DEFAULT ''",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+        }
+
+        private fun addMissingColumns(
+            db: SupportSQLiteDatabase,
+            tableName: String,
+            expectedColumns: Map<String, String>
+        ) {
+            val existingColumns = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0) {
+                        existingColumns.add(cursor.getString(nameIndex))
+                    }
+                }
+            }
+            for ((columnName, definition) in expectedColumns) {
+                if (!existingColumns.contains(columnName)) {
+                    db.execSQL("ALTER TABLE `$tableName` ADD COLUMN `$columnName` $definition")
+                }
+            }
+        }
 
         fun getInstance(context: Context): KasaDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -92,7 +262,7 @@ abstract class KasaDatabase : RoomDatabase() {
             }
 
             return builder
-                .fallbackToDestructiveMigration(dropAllTables = true)
+                .addMigrations(*ALL_MIGRATIONS)
                 .build()
         }
 

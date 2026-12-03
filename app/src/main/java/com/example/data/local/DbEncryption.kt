@@ -23,6 +23,7 @@ object DbEncryption {
         return "robolectric".equals(Build.FINGERPRINT, ignoreCase = true)
     }
 
+    @Synchronized
     private fun getOrCreatePassphrase(context: Context): ByteArray {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -38,12 +39,15 @@ object DbEncryption {
 
         var passphraseString = sharedPreferences.getString(KEY_PASSPHRASE, null)
 
-        if (passphraseString == null) {
+        if (passphraseString.isNullOrBlank()) {
             val random = SecureRandom()
             val bytes = ByteArray(32)
             random.nextBytes(bytes)
             passphraseString = bytes.joinToString("") { "%02x".format(it) }
-            sharedPreferences.edit().putString(KEY_PASSPHRASE, passphraseString).apply()
+            val committed = sharedPreferences.edit()
+                .putString(KEY_PASSPHRASE, passphraseString)
+                .commit()
+            check(committed) { "Failed to persist SQLCipher passphrase in EncryptedSharedPreferences" }
         }
 
         return SQLiteDatabase.getBytes(passphraseString.toCharArray())
@@ -56,8 +60,9 @@ object DbEncryption {
             return null
         }
 
-        SQLiteDatabase.loadLibs(context.applicationContext)
-        val passphrase = getOrCreatePassphrase(context.applicationContext)
+        val appContext = context.applicationContext
+        SQLiteDatabase.loadLibs(appContext)
+        val passphrase = getOrCreatePassphrase(appContext)
         return SupportFactory(passphrase)
     }
 }
