@@ -50,6 +50,10 @@ jobs:
       with:
         gradle-version: '9.3.1'
 
+    - name: Print Debug Keystore SHA-256
+      run: |
+        keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
+
     - name: Build Debug APK
       run: |
         if [ -x "./gradlew" ]; then
