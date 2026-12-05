@@ -29,6 +29,7 @@ import com.example.ui.KasaUiState
 import com.example.utils.KasaReportType
 import com.example.utils.KasaReportsGenerator
 import com.example.utils.TimeUtils
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -320,4 +321,77 @@ class KasaRepairVerificationTest {
             assertFalse("${reportType.id} CSV empty", csvText.isBlank())
         }
     }
+    @Test
+    fun create_sale_rejects_unsupported_currency_without_mutating_inventory() = runTest {
+        val customerId = localDb.customerDao().insert(
+            CustomerEntity(name = "Client Test Devise", phone = "+243900000001", address = "Kolwezi")
+        )
+        val productId = localDb.productDao().insert(
+            ProductEntity(
+                name = "Produit Test Devise",
+                costUsd = 5.0,
+                costCdf = 14000.0,
+                priceUsd = 10.0,
+                priceCdf = 28000.0,
+                stockQuantity = 5
+            )
+        )
+        val customer = localDb.customerDao().getById(customerId)!!
+        val product = localDb.productDao().getById(productId)!!
+
+        val result = repository.createSale(
+            customer = customer,
+            product = product,
+            quantity = 1,
+            saleType = SaleType.INSTALLMENT,
+            currency = "EUR",
+            paidAmountInput = 0.0
+        )
+
+        assertTrue("Unsupported currency must be rejected", result.isFailure)
+        assertTrue(localDb.saleDao().getAllNow().isEmpty())
+        assertEquals(5, localDb.productDao().getById(productId)!!.stockQuantity)
+    }
+
+    @Test
+    fun concurrent_installment_submissions_cannot_collect_the_same_balance_twice() = runTest {
+        val customerId = localDb.customerDao().insert(
+            CustomerEntity(name = "Client Test Paiement", phone = "+243900000002", address = "Kolwezi")
+        )
+        val productId = localDb.productDao().insert(
+            ProductEntity(
+                name = "Produit Test Paiement",
+                costUsd = 5.0,
+                costCdf = 14000.0,
+                priceUsd = 10.0,
+                priceCdf = 28000.0,
+                stockQuantity = 5
+            )
+        )
+        val customer = localDb.customerDao().getById(customerId)!!
+        val product = localDb.productDao().getById(productId)!!
+        val sale = repository.createSale(
+            customer = customer,
+            product = product,
+            quantity = 1,
+            saleType = SaleType.INSTALLMENT,
+            currency = CurrencyCode.USD,
+            paidAmountInput = 0.0,
+            installmentCount = 1
+        ).getOrThrow()
+
+        val firstAttempt = async {
+            repository.receiveInstallmentPayment(sale, 6.0, PaymentChannel.CASH_USD)
+        }
+        val secondAttempt = async {
+            repository.receiveInstallmentPayment(sale, 6.0, PaymentChannel.CASH_USD)
+        }
+        val results = listOf(firstAttempt.await(), secondAttempt.await())
+
+        assertEquals("Exactly one concurrent collection may succeed", 1, results.count { it.isSuccess })
+        val storedSale = localDb.saleDao().getById(sale.id)!!
+        assertEquals(4.0, storedSale.remainingAmount, 0.001)
+        assertEquals(1, localDb.paymentDao().getAllNow().count { it.saleId == sale.id })
+    }
+
 }
