@@ -1,9 +1,13 @@
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
+import { getFirestore } from "firebase-admin/firestore";
 import * as crypto from "crypto";
 
 admin.initializeApp();
-const db = admin.firestore();
+const FIRESTORE_DB_ID =
+  process.env.FIRESTORE_DATABASE_ID ||
+  "ai-studio-android-kasaaias-f502b3ec-d875-422e-b840-3deca7513d2b";
+const db = getFirestore(admin.app(), FIRESTORE_DB_ID);
 
 const ENFORCE_APP_CHECK = process.env.ENFORCE_APP_CHECK === "true" || process.env.NODE_ENV === "production";
 
@@ -161,8 +165,10 @@ export const confirmCashDrop = functions.https.onCall(async (data, context) => {
     const storedHashStr = secret.otpHash as string;
     const [salt, originalHash] = storedHashStr.split(":");
     const candidateHash = crypto.createHmac("sha256", salt).update(enteredOtp.trim()).digest("hex");
-
-    const isMatch = crypto.timingSafeEqual(Buffer.from(originalHash, "hex"), Buffer.from(candidateHash, "hex"));
+    const originalBuf = Buffer.from(originalHash || "", "hex");
+    const candidateBuf = Buffer.from(candidateHash, "hex");
+    const isMatch = originalBuf.length > 0 && originalBuf.length === candidateBuf.length &&
+      crypto.timingSafeEqual(originalBuf, candidateBuf);
 
     if (!isMatch) {
       transaction.update(dropRef, { attempts, updatedAt: admin.firestore.FieldValue.serverTimestamp() });

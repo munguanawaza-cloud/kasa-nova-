@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.graphics.Bitmap
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,14 +21,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,9 +37,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +80,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.fragment.app.FragmentActivity
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.ProductEntity
@@ -90,7 +95,9 @@ import com.example.ui.theme.SignatureInk
 import com.example.ui.theme.SignaturePaper
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.UsdEmerald
+import com.example.utils.BiometricHelper
 import com.example.utils.PdfGenerator
+import com.example.utils.TimeUtils
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -110,14 +117,19 @@ fun NewSaleScreen(
         dueDaysAhead: Int,
         signaturePath: String,
         isGiveawayEntry: Boolean,
+        installmentCount: Int,
         onSuccess: (SaleEntity) -> Unit,
         onError: (String) -> Unit
     ) -> Unit,
+    onCancelSale: (saleId: Long, reason: String) -> Unit = { _, _ -> },
     onNavigateScanReport: () -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
     val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
 
     var selectedCustomerId by remember { mutableStateOf<Long?>(null) }
     var selectedProductId by remember { mutableStateOf<Long?>(null) }
@@ -133,6 +145,7 @@ fun NewSaleScreen(
     var currency by remember { mutableStateOf(CurrencyCode.USD) }
     var paidInputText by remember { mutableStateOf("0") }
     var dueDaysText by remember { mutableStateOf("30") }
+    var installmentCount by remember { mutableIntStateOf(3) }
     var signaturePath by remember { mutableStateOf("") }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showScanDialog by remember { mutableStateOf(false) }
@@ -140,15 +153,17 @@ fun NewSaleScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lastCreatedSale by remember { mutableStateOf(state.lastCreatedSale) }
     var createdSaleDialogData by remember { mutableStateOf<CreatedSaleDialogData?>(null) }
+    var cancelingSale by remember { mutableStateOf<SaleEntity?>(null) }
 
-    val unitPrice = selectedProduct?.unitPrice(currency) ?: 0.0
+    val isInstallment = saleType == SaleType.INSTALLMENT
+    val unitPrice = selectedProduct?.unitPrice(currency, isInstallment = isInstallment) ?: 0.0
     val unitCost = selectedProduct?.unitCost(currency) ?: 0.0
     val total = unitPrice * quantity
     val profit = (unitPrice - unitCost) * quantity
     val paidAmount = if (saleType == SaleType.CASH) {
         total
     } else {
-        (paidInputText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, total)
+        (paidInputText.replace(',', '.').toDoubleOrNull() ?: 0.0).coerceIn(0.0, total)
     }
     val remaining = (total - paidAmount).coerceAtLeast(0.0)
     val stockInsufficient = selectedProduct != null && selectedProduct!!.stockQuantity < quantity
@@ -336,6 +351,15 @@ fun NewSaleScreen(
                                     .testTag("due_days_input")
                             )
                         }
+                        CustomDropdown(
+                            label = if (isArabic) "عدد الأقساط" else "Nombre d'échéances",
+                            options = (1..6).map { "$it" },
+                            selected = "$installmentCount",
+                            onSelected = { chosen ->
+                                installmentCount = chosen.toIntOrNull()?.coerceIn(1, 6) ?: 1
+                            },
+                            anchorTestTag = "installment_count_dropdown"
+                        )
                     }
                 }
             }
@@ -483,6 +507,7 @@ fun NewSaleScreen(
                             dueDays,
                             signaturePath,
                             isGiveawayEntry,
+                            if (saleType == SaleType.INSTALLMENT) installmentCount else 1,
                             { created ->
                                 lastCreatedSale = created
                                 runCatching {
@@ -539,6 +564,72 @@ fun NewSaleScreen(
                         Icon(Icons.Filled.PictureAsPdf, contentDescription = strings.generatePdf)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(strings.generatePdf)
+                    }
+                }
+            }
+        }
+
+        // Recent Sales & Documented Cancellation / Restock
+        if (state.sales.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (isArabic) "آخر المبيعات المسجلة" else "Ventes Récentes (Audit & Annulation)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SovereignGold,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(state.sales.take(8), key = { it.id }) { s ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("recent_sale_card_${s.id}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "#KN-${s.id} · ${s.customerName}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${s.productName} × ${s.quantity} · ${formatCurrency(s.totalPrice, s.currency)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = TimeUtils.formatDateTime(s.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (s.isCancelled) {
+                                Text(
+                                    text = if (isArabic) "ملغاة: ${s.cancellationReason}" else "ANNULÉE : ${s.cancellationReason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OverdueCrimson,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (!s.isCancelled && !isAgentLocked) {
+                            OutlinedButton(
+                                onClick = { cancelingSale = s },
+                                modifier = Modifier.testTag("cancel_sale_button_${s.id}")
+                            ) {
+                                Icon(Icons.Filled.Cancel, contentDescription = strings.cancelSaleRestock, tint = OverdueCrimson)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(strings.cancelSaleRestock, color = OverdueCrimson, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
@@ -658,6 +749,7 @@ fun NewSaleScreen(
                                     dueDays,
                                     signaturePath,
                                     isGiveawayEntry,
+                                    if (saleType == SaleType.INSTALLMENT) installmentCount else 1,
                                     { created ->
                                         lastCreatedSale = created
                                     },
@@ -675,6 +767,74 @@ fun NewSaleScreen(
             }
         }
     }
+
+    if (cancelingSale != null) {
+        val targetSale = cancelingSale!!
+        var reasonText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { cancelingSale = null },
+            title = {
+                Text(
+                    text = "${strings.cancelSaleRestock} #KN-${targetSale.id}",
+                    color = OverdueCrimson,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isArabic) {
+                            "سيتم إرجاع ${targetSale.quantity} قطعة للمخزون وتسجيل المصروف العكسي في السجل."
+                        } else {
+                            "Cette action va restaurer ${targetSale.quantity} unité(s) au stock et tracer le remboursement."
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = reasonText,
+                        onValueChange = { reasonText = it },
+                        label = { Text(if (isArabic) "سبب الإلغاء (3 أحرف على الأقل)" else "Motif obligatoire (min 3 car.)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cancel_sale_reason_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleanReason = reasonText.trim()
+                        if (cleanReason.length >= 3) {
+                            if (activity != null) {
+                                BiometricHelper.authenticate(
+                                    activity = activity,
+                                    title = strings.cancelSaleRestock,
+                                    subtitle = "Confirmer annulation & restock #KN-${targetSale.id}",
+                                    onSuccess = {
+                                        onCancelSale(targetSale.id, cleanReason)
+                                        cancelingSale = null
+                                    },
+                                    onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                                )
+                            } else {
+                                onCancelSale(targetSale.id, cleanReason)
+                                cancelingSale = null
+                            }
+                        }
+                    },
+                    enabled = reasonText.trim().length >= 3,
+                    colors = ButtonDefaults.buttonColors(containerColor = OverdueCrimson),
+                    modifier = Modifier.testTag("confirm_cancel_sale_button")
+                ) {
+                    Text(strings.cancelSaleRestock)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelingSale = null }) { Text(strings.cancel) }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -688,28 +848,23 @@ fun CustomDropdown(
     anchorTestTag: String? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box(modifier = modifier.fillMaxWidth()) {
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier.fillMaxWidth()
+    ) {
         OutlinedTextField(
             value = selected,
             onValueChange = {},
             readOnly = true,
             label = { Text(label) },
-            trailingIcon = {
-                Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Default.ArrowDropDown,
-                    contentDescription = null
-                )
-            },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                 .fillMaxWidth()
                 .let { if (anchorTestTag != null) it.testTag(anchorTestTag) else it }
         )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .clickable { expanded = !expanded }
-        )
-        DropdownMenu(
+        ExposedDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {

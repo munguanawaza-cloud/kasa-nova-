@@ -32,7 +32,8 @@ data class CashReconciliationRecord(
     val differenceCdf: Double,
     val status: ReconciliationStatus,
     val note: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val isLocked: Boolean = true
 )
 
 class OperationalMetricsStore(context: Context) {
@@ -67,7 +68,8 @@ class OperationalMetricsStore(context: Context) {
                 differenceCdf = e.differenceCdf,
                 status = runCatching { ReconciliationStatus.valueOf(e.status) }.getOrDefault(ReconciliationStatus.PENDING),
                 note = e.note,
-                createdAt = e.createdAt
+                createdAt = e.createdAt,
+                isLocked = e.isLocked
             )
         }
     }
@@ -180,7 +182,8 @@ class OperationalMetricsStore(context: Context) {
             differenceCdf = evaluation.differenceCdf,
             status = evaluation.status,
             note = entity.note,
-            createdAt = nowMillis
+            createdAt = nowMillis,
+            isLocked = entity.isLocked
         )
     }
 }

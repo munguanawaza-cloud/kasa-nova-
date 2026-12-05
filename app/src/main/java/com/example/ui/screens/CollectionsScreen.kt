@@ -20,9 +20,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,12 +51,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.InstallmentPaymentOutcome
 import com.example.data.local.CurrencyCode
+import com.example.data.local.InstallmentScheduleEntity
+import com.example.data.local.PaymentEntity
 import com.example.data.local.SaleEntity
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
@@ -61,6 +71,8 @@ import com.example.ui.theme.UsdEmeraldContainer
 import com.example.utils.PdfGenerator
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.launch
+
+private enum class ScheduleStatusFilter { ALL, DUE_TODAY, OVERDUE }
 
 @Composable
 fun CollectionsScreen(
@@ -75,34 +87,60 @@ fun CollectionsScreen(
 ) {
     val strings = LocalKasaStrings.current
     val context = LocalContext.current
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val scope = rememberCoroutineScope()
     var payingSale by remember { mutableStateOf<SaleEntity?>(null) }
+    var scheduleDetailSale by remember { mutableStateOf<SaleEntity?>(null) }
     var selectedZone by remember { mutableStateOf<String?>(null) }
+    var scheduleFilter by remember { mutableStateOf(ScheduleStatusFilter.ALL) }
 
     val availableZones = remember(state.activeInstallments, state.customers) {
         state.activeInstallments
             .mapNotNull { sale ->
                 val cust = state.customers.find { it.id == sale.customerId }
-                cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) }
+                cust?.zone?.takeIf { it.isNotBlank() }
+                    ?: cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) }
             }
             .distinct()
             .sorted()
     }
 
-    val filteredInstallments = remember(state.activeInstallments, state.customers, selectedZone) {
-        val base = if (selectedZone == null) {
-            state.activeInstallments
-        } else {
-            state.activeInstallments.filter { sale ->
+    val filteredInstallments = remember(
+        state.activeInstallments,
+        state.customers,
+        state.installmentSchedules,
+        selectedZone,
+        scheduleFilter
+    ) {
+        val now = TimeUtils.nowMillis()
+        val today = TimeUtils.todayKey(now)
+        state.activeInstallments
+            .filter { sale ->
                 val cust = state.customers.find { it.id == sale.customerId }
-                val z = cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) } ?: "Autre"
-                z == selectedZone
+                val z = cust?.zone?.takeIf { it.isNotBlank() }
+                    ?: cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) }
+                    ?: "Autre"
+                val matchesZone = selectedZone == null || z == selectedZone
+                val saleSchedules = state.installmentSchedules.filter { it.saleId == sale.id && it.status != "PAID" && it.status != "CANCELLED" }
+                val matchesSchedule = when (scheduleFilter) {
+                    ScheduleStatusFilter.ALL -> true
+                    ScheduleStatusFilter.DUE_TODAY -> {
+                        (sale.dueDate > 0L && TimeUtils.todayKey(sale.dueDate) == today) ||
+                            saleSchedules.any { it.dueDate > 0L && TimeUtils.todayKey(it.dueDate) == today }
+                    }
+                    ScheduleStatusFilter.OVERDUE -> {
+                        (sale.dueDate > 0L && TimeUtils.isOverdue(sale.dueDate, now)) ||
+                            saleSchedules.any { it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, now) }
+                    }
+                }
+                matchesZone && matchesSchedule
             }
-        }
-        base.sortedBy { sale ->
-            val cust = state.customers.find { it.id == sale.customerId }
-            cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) } ?: "ZZZ"
-        }
+            .sortedBy { sale ->
+                val cust = state.customers.find { it.id == sale.customerId }
+                cust?.zone?.takeIf { it.isNotBlank() }
+                    ?: cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) }
+                    ?: "ZZZ"
+            }
     }
 
     LazyColumn(
@@ -117,6 +155,34 @@ fun CollectionsScreen(
                 color = SovereignGold,
                 fontWeight = FontWeight.Bold
             )
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = scheduleFilter == ScheduleStatusFilter.ALL,
+                    onClick = { scheduleFilter = ScheduleStatusFilter.ALL },
+                    label = { Text(if (isArabic) "كل الأقساط" else "Tous") },
+                    modifier = Modifier.testTag("schedule_filter_all")
+                )
+                FilterChip(
+                    selected = scheduleFilter == ScheduleStatusFilter.DUE_TODAY,
+                    onClick = { scheduleFilter = ScheduleStatusFilter.DUE_TODAY },
+                    label = { Text(if (isArabic) "مستحق اليوم" else "Aujourd'hui") },
+                    modifier = Modifier.testTag("schedule_filter_today")
+                )
+                FilterChip(
+                    selected = scheduleFilter == ScheduleStatusFilter.OVERDUE,
+                    onClick = { scheduleFilter = ScheduleStatusFilter.OVERDUE },
+                    label = { Text(if (isArabic) "متأخر" else "En retard") },
+                    modifier = Modifier.testTag("schedule_filter_overdue")
+                )
+            }
         }
 
         if (availableZones.isNotEmpty()) {
@@ -136,7 +202,9 @@ fun CollectionsScreen(
                     availableZones.forEach { zone ->
                         val count = state.activeInstallments.count { sale ->
                             val cust = state.customers.find { it.id == sale.customerId }
-                            val z = cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) } ?: "Autre"
+                            val z = cust?.zone?.takeIf { it.isNotBlank() }
+                                ?: cust?.address?.let { com.example.utils.OperationalAnalytics.extractCustomerZone(it) }
+                                ?: "Autre"
                             z == zone
                         }
                         FilterChip(
@@ -250,6 +318,32 @@ fun CollectionsScreen(
                                 color = SovereignGold,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+
+                        val saleSchedules = state.installmentSchedules.filter { it.saleId == sale.id }
+                        val salePayments = state.payments.filter { it.saleId == sale.id }
+                        if (saleSchedules.isNotEmpty() || salePayments.isNotEmpty()) {
+                            val paidSteps = saleSchedules.count { it.status == "PAID" }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isArabic) {
+                                        "الأقساط: $paidSteps/${saleSchedules.size} · الدفعات: ${salePayments.size}"
+                                    } else {
+                                        "Échéances: $paidSteps/${saleSchedules.size} · Paiements: ${salePayments.size}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { scheduleDetailSale = sale }) {
+                                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = SovereignGold)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (isArabic) "الجدول" else "Détails", style = MaterialTheme.typography.labelSmall, color = SovereignGold)
+                                }
+                            }
                         }
 
                         Row(
@@ -407,6 +501,105 @@ fun CollectionsScreen(
             }
         )
     }
+
+    scheduleDetailSale?.let { target ->
+        val schedules = remember(state.installmentSchedules, target.id) {
+            state.installmentSchedules.filter { it.saleId == target.id }
+        }
+        val payments = remember(state.payments, target.id) {
+            state.payments.filter { it.saleId == target.id }
+        }
+        SaleScheduleHistoryDialog(
+            sale = target,
+            schedules = schedules,
+            payments = payments,
+            isArabic = isArabic,
+            onDismiss = { scheduleDetailSale = null }
+        )
+    }
+}
+
+@Composable
+private fun SaleScheduleHistoryDialog(
+    sale: SaleEntity,
+    schedules: List<InstallmentScheduleEntity>,
+    payments: List<PaymentEntity>,
+    isArabic: Boolean,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalKasaStrings.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "#KN-${sale.id} · ${sale.customerName}",
+                color = SovereignGold,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    Text(
+                        text = if (isArabic) "جدول الأقساط (${schedules.size})" else "Échéancier (${schedules.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SovereignGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                items(schedules, key = { "sch_${it.id}" }) { sch ->
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("#${sch.installmentNumber} · ${TimeUtils.formatDateOnly(sch.dueDate)}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                Text("${sch.status}", style = MaterialTheme.typography.labelSmall, color = if (sch.status == "PAID") UsdEmerald else SovereignGold)
+                            }
+                            Text(
+                                text = "${formatCurrency(sch.amountPaid, sch.currency)} / ${formatCurrency(sch.amountDue, sch.currency)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isArabic) "المدفوعات المستلمة (${payments.size})" else "Historique Paiements (${payments.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = UsdEmerald,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                items(payments, key = { "pay_${it.id}" }) { pay ->
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("#REC-${pay.id} · ${TimeUtils.formatDateOnly(pay.paymentDate)}", style = MaterialTheme.typography.bodySmall)
+                            Text(formatCurrency(pay.amount, pay.currency), fontWeight = FontWeight.Bold, color = UsdEmerald, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+        }
+    )
 }
 
 private data class ReceiptDialogData(
@@ -419,6 +612,7 @@ private data class ReceiptDialogData(
     val remaining: Double
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReceivePaymentDialog(
     sale: SaleEntity,
@@ -426,8 +620,12 @@ private fun ReceivePaymentDialog(
     onConfirm: (Double, com.example.data.local.PaymentChannel, String) -> Unit
 ) {
     val strings = LocalKasaStrings.current
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     var amountText by remember { mutableStateOf(sale.remainingAmount.toString()) }
-    val requestedAmount = (amountText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, sale.remainingAmount)
+    val rawAmount = amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
+    val isOverpayment = rawAmount > sale.remainingAmount + 0.001
+    val isAmountValid = rawAmount > 0.0 && !isOverpayment
+    val requestedAmount = rawAmount.coerceIn(0.0, sale.remainingAmount)
     val earlyBird = TimeUtils.isEarlyBirdEligible(TimeUtils.nowMillis(), sale.dueDate)
     val discount = if (earlyBird) requestedAmount * 0.05 else 0.0
     val netPayable = (requestedAmount - discount).coerceAtLeast(0.0)
@@ -440,13 +638,13 @@ private fun ReceivePaymentDialog(
         "Banque / Virement" to com.example.data.local.PaymentChannel.BANK_TRANSFER
     )
     var selectedMethodIdx by remember { mutableStateOf(0) }
+    var methodExpanded by remember { mutableStateOf(false) }
 
-    // Funds distribution calculation for USD
     val isUsd = sale.currency == CurrencyCode.USD
     val fundsDistribution = remember(requestedAmount, isUsd) {
         if (!isUsd || requestedAmount <= 0.0) null
         else {
-            val margin = requestedAmount * 0.35 // estimated gross margin proportion
+            val margin = requestedAmount * 0.35
             val repurchase = requestedAmount - margin
             mapOf(
                 "Réachat Stock" to repurchase,
@@ -468,25 +666,53 @@ private fun ReceivePaymentDialog(
                     onValueChange = { amountText = it },
                     label = { Text("${strings.paymentAmount} (${sale.currency})") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    isError = isOverpayment || (amountText.isNotBlank() && rawAmount <= 0.0),
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("payment_amount_input")
                 )
+                if (isOverpayment) {
+                    Text(
+                        text = if (isArabic) {
+                            "المبلغ يتجاوز الرصيد المتبقي (${formatCurrency(sale.remainingAmount, sale.currency)})"
+                        } else {
+                            "Montant supérieur au reste dû (${formatCurrency(sale.remainingAmount, sale.currency)})"
+                        },
+                        color = OverdueCrimson,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
 
-                Text("Mode de Paiement :", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ExposedDropdownMenuBox(
+                    expanded = methodExpanded,
+                    onExpandedChange = { methodExpanded = !methodExpanded },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    methods.forEachIndexed { idx, (label, _) ->
-                        FilterChip(
-                            selected = selectedMethodIdx == idx,
-                            onClick = { selectedMethodIdx = idx },
-                            label = { Text(label) }
-                        )
+                    OutlinedTextField(
+                        value = methods[selectedMethodIdx].first,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(if (isArabic) "طريقة الدفع" else "Mode de Paiement") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = methodExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = methodExpanded,
+                        onDismissRequest = { methodExpanded = false }
+                    ) {
+                        methods.forEachIndexed { idx, (label, _) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    selectedMethodIdx = idx
+                                    methodExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -520,12 +746,12 @@ private fun ReceivePaymentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val amt = amountText.toDoubleOrNull() ?: 0.0
-                    if (amt > 0.0) {
+                    if (isAmountValid) {
                         val (methodLabel, channel) = methods[selectedMethodIdx]
-                        onConfirm(amt, channel, methodLabel)
+                        onConfirm(rawAmount, channel, methodLabel)
                     }
                 },
+                enabled = isAmountValid,
                 colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
                 modifier = Modifier.testTag("confirm_payment_button")
             ) {

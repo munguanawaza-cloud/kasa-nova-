@@ -6,9 +6,23 @@ import com.example.data.local.SaleEntity
 import com.example.utils.TimeUtils
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.GenerateContentResponse
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeout
 import java.util.Locale
 
 enum class AiQuickAction {
@@ -26,11 +40,52 @@ class KasaAiManager {
         قواعد حاسمة: تحصيل دين قديم ليس ربحاً، لا تخلط USD و CDF، لا تعتبر وعود الدفع تحصيلاً فعلياً، دورك التحليل والتوصية فقط.
     """.trimIndent()
 
-    private val model by lazy {
+    private val primaryModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            },
             systemInstruction = content { text(systemInstructionText) }
         )
+    }
+
+    private val fallbackAnalysisModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            },
+            systemInstruction = content { text(systemInstructionText) }
+        )
+    }
+
+    private fun isTransientAiFailure(t: Throwable): Boolean {
+        if (t is TimeoutCancellationException) return true
+        val msg = (t.message ?: "").lowercase()
+        val isAuthOrAppCheck = msg.contains("403") || msg.contains("401") ||
+            msg.contains("appcheck") || msg.contains("app check") ||
+            msg.contains("permission") || msg.contains("api key")
+        if (isAuthOrAppCheck) return false
+        return msg.contains("429") || msg.contains("503") || msg.contains("500") ||
+            msg.contains("504") || msg.contains("timeout") || msg.contains("unavailable") ||
+            msg.contains("quota")
+    }
+
+    private suspend fun generateWithFailover(
+        primary: suspend () -> GenerateContentResponse,
+        fallback: suspend () -> GenerateContentResponse
+    ): GenerateContentResponse {
+        return try {
+            withTimeout(25_000L) { primary() }
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (isTransientAiFailure(t)) {
+                withTimeout(35_000L) { fallback() }
+            } else {
+                throw t
+            }
+        }
     }
 
     fun formatDailyRoomContext(
@@ -77,7 +132,7 @@ class KasaAiManager {
             [أولويات التحصيل النشطة]
 $topInstallments
 
-            [أصناف منخفضة المخزون (< 5 وحدات)]
+            [أصناف منخفضة المخزون]
 $lowStockLines
 
             [كتالوج المنتجات المتاح (Cuisine / Beauté / Maison)]
@@ -103,29 +158,41 @@ $topProducts
             catalogProducts = catalogProducts
         )
         val prompt = "$formattedContext\n\nطلب المستخدم:\n$userPrompt"
-        return model.generateContentStream(prompt)
-            .mapNotNull { chunk -> chunk.text }
+        return flow {
+            emitAll(
+                primaryModel.generateContentStream(prompt)
+                    .mapNotNull { chunk -> chunk.text }
+                    .catch { err ->
+                        currentCoroutineContext().ensureActive()
+                        if (isTransientAiFailure(err)) {
+                            emitAll(fallbackAnalysisModel.generateContentStream(prompt).mapNotNull { it.text })
+                        } else {
+                            throw err
+                        }
+                    }
+            )
+        }
     }
 
     private val leadSchema by lazy {
-        com.google.firebase.ai.type.Schema.obj(
+        Schema.obj(
             properties = mapOf(
-                "leads" to com.google.firebase.ai.type.Schema.array(
-                    items = com.google.firebase.ai.type.Schema.obj(
+                "leads" to Schema.array(
+                    items = Schema.obj(
                         properties = mapOf(
-                            "name" to com.google.firebase.ai.type.Schema.string("Full Congolese/Kolwezi customer name"),
-                            "phone" to com.google.firebase.ai.type.Schema.string("DRC mobile number starting with +243 99... or +243 97..."),
-                            "neighborhood" to com.google.firebase.ai.type.Schema.string("Specific Kolwezi neighborhood inside target area"),
-                            "signal" to com.google.firebase.ai.type.Schema.string("High-intent social or local buying signal"),
-                            "productInterest" to com.google.firebase.ai.type.Schema.string("Specific home appliance needed"),
-                            "installmentBudget" to com.google.firebase.ai.type.Schema.string("Estimated installment capacity in USD or CDF"),
-                            "source" to com.google.firebase.ai.type.Schema.enumeration(
+                            "name" to Schema.string("Full Congolese/Kolwezi customer name"),
+                            "phone" to Schema.string("DRC mobile number starting with +243 99... or +243 97..."),
+                            "neighborhood" to Schema.string("Specific Kolwezi neighborhood inside target area"),
+                            "signal" to Schema.string("High-intent social or local buying signal"),
+                            "productInterest" to Schema.string("Specific home appliance needed"),
+                            "installmentBudget" to Schema.string("Estimated installment capacity in USD or CDF"),
+                            "source" to Schema.enumeration(
                                 listOf("Facebook", "TikTok", "WhatsApp", "Referral"),
                                 "Discovery channel"
                             ),
-                            "intentScore" to com.google.firebase.ai.type.Schema.integer("Purchase intent score from 75 to 98"),
-                            "gpsLat" to com.google.firebase.ai.type.Schema.double("Latitude near Kolwezi around -10.71"),
-                            "gpsLng" to com.google.firebase.ai.type.Schema.double("Longitude near Kolwezi around 25.46")
+                            "intentScore" to Schema.integer("Purchase intent score from 75 to 98"),
+                            "gpsLat" to Schema.double("Latitude near Kolwezi around -10.71"),
+                            "gpsLng" to Schema.double("Longitude near Kolwezi around 25.46")
                         )
                     ),
                     description = "4 to 5 realistic high-intent Kolwezi appliance leads"
@@ -134,39 +201,75 @@ $topProducts
         )
     }
 
+    private val leadSystemInstruction: Content by lazy {
+        content {
+            text(
+                """
+                You are KASA NOVA Lead Intelligence for HAMADA GROUP in Kolwezi (Lualaba, DRC).
+                We sell quality home appliances (blenders, vacuum cleaners, cookware, irons) on installments (Cuisine, Beauté, Maison — NO solar).
+                Generate realistic, culturally authentic Kolwezi prospective customer leads matching the search criteria.
+                Keep USD and CDF separate. Phone numbers must look realistic for DRC (+243 99X XXX XXX or +243 97X XXX XXX).
+                """.trimIndent()
+            )
+        }
+    }
+
     private val leadModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
-            generationConfig = com.google.firebase.ai.type.generationConfig {
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
                 responseMimeType = "application/json"
                 responseSchema = leadSchema
+                maxOutputTokens = 4096
             },
-            systemInstruction = content {
-                text(
-                    """
-                    You are KASA NOVA Lead Intelligence for HAMADA GROUP in Kolwezi (Lualaba, DRC).
-                    We sell quality home appliances (blenders, vacuum cleaners, cookware, irons) on installments (Cuisine, Beauté, Maison — NO solar).
-                    Generate realistic, culturally authentic Kolwezi prospective customer leads matching the search criteria.
-                    Keep USD and CDF separate. Phone numbers must look realistic for DRC (+243 99X XXX XXX or +243 97X XXX XXX).
-                    """.trimIndent()
-                )
-            }
+            systemInstruction = leadSystemInstruction
         )
+    }
+
+    private val leadFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                responseMimeType = "application/json"
+                responseSchema = leadSchema
+                maxOutputTokens = 4096
+            },
+            systemInstruction = leadSystemInstruction
+        )
+    }
+
+    private val pitchSystemInstruction: Content by lazy {
+        content {
+            text(
+                """
+                You are an expert Swahili sales advisor for KASA NOVA (HAMADA GROUP) in Kolwezi, DRC.
+                Write warm, respectful, trustworthy WhatsApp outreach messages in natural Katanga/Congolese Swahili.
+                Focus on product durability, genuine local trust in Kolwezi, and convenient installment terms without ever converting USD and CDF automatically.
+                Output only the ready-to-send WhatsApp message text.
+                """.trimIndent()
+            )
+        }
     }
 
     private val pitchModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
-            systemInstruction = content {
-                text(
-                    """
-                    You are an expert Swahili sales advisor for KASA NOVA (HAMADA GROUP) in Kolwezi, DRC.
-                    Write warm, respectful, trustworthy WhatsApp outreach messages in natural Katanga/Congolese Swahili.
-                    Focus on product durability, genuine local trust in Kolwezi, and convenient installment terms without ever converting USD and CDF automatically.
-                    Output only the ready-to-send WhatsApp message text.
-                    """.trimIndent()
-                )
-            }
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            },
+            systemInstruction = pitchSystemInstruction
+        )
+    }
+
+    private val pitchFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            },
+            systemInstruction = pitchSystemInstruction
         )
     }
 
@@ -183,9 +286,10 @@ $topProducts
             Focus strictly on home & kitchen/cleaning/beauty appliances (no solar products).
         """.trimIndent()
 
-        val response = kotlinx.coroutines.withTimeout(60_000L) {
-            leadModel.generateContent(prompt)
-        }
+        val response = generateWithFailover(
+            primary = { leadModel.generateContent(prompt) },
+            fallback = { leadFallbackModel.generateContent(prompt) }
+        )
         val jsonText = response.text
             ?: throw IllegalStateException("Empty response from Gemini Lead Finder.")
 
@@ -224,9 +328,10 @@ $topProducts
             Mention KASA NOVA · HAMADA GROUP Kolwezi, emphasize product quality/warranty, flexible installment plan (malipo kwa awamu), and invite them to reply or call +243 992 120 772.
         """.trimIndent()
 
-        val response = kotlinx.coroutines.withTimeout(60_000L) {
-            pitchModel.generateContent(prompt)
-        }
+        val response = generateWithFailover(
+            primary = { pitchModel.generateContent(prompt) },
+            fallback = { pitchFallbackModel.generateContent(prompt) }
+        )
         return response.text?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("Empty Swahili pitch generated.")
     }

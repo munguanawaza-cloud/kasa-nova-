@@ -83,6 +83,7 @@ fun CashVaultScreen(
     val activity = context as? FragmentActivity
     val strings = LocalKasaStrings.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
     var showReconciliationDialog by remember { mutableStateOf(false) }
 
     var amountText by remember { mutableStateOf("") }
@@ -206,15 +207,40 @@ fun CashVaultScreen(
                     }
 
                     if (latestRec != null) {
-                        Text(
-                            text = if (isArabic) {
-                                "آخر مطابقة (${latestRec.dateKey}): الفارق USD = ${formatCurrency(latestRec.differenceUsd, CurrencyCode.USD)} | CDF = ${formatCurrency(latestRec.differenceCdf, CurrencyCode.CDF)}"
-                            } else {
-                                "Dernier (${latestRec.dateKey}): Écart USD = ${formatCurrency(latestRec.differenceUsd, CurrencyCode.USD)} | CDF = ${formatCurrency(latestRec.differenceCdf, CurrencyCode.CDF)}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isArabic) {
+                                    "آخر مطابقة (${latestRec.dateKey}): الفارق USD = ${formatCurrency(latestRec.differenceUsd, CurrencyCode.USD)} | CDF = ${formatCurrency(latestRec.differenceCdf, CurrencyCode.CDF)}"
+                                } else {
+                                    "Dernier (${latestRec.dateKey}): Écart USD = ${formatCurrency(latestRec.differenceUsd, CurrencyCode.USD)} | CDF = ${formatCurrency(latestRec.differenceCdf, CurrencyCode.CDF)}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (latestRec.isLocked) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(SovereignGoldContainer)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = SovereignGold)
+                                    Text(
+                                        text = if (isArabic) "مقفول" else "VERROUILLÉE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SovereignGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     OutlinedButton(
@@ -433,6 +459,25 @@ fun CashVaultScreen(
                     }
 
                     if (isPending) {
+                        if (isAgentLocked) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Filled.Lock, contentDescription = null, tint = SovereignGold)
+                                Text(
+                                    text = strings.ownerOnlyActionNotice,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SovereignGold,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -441,6 +486,7 @@ fun CashVaultScreen(
                             OutlinedTextField(
                                 value = enteredOtp,
                                 onValueChange = { if (it.length <= 6) otpInputs[drop.id] = it },
+                                enabled = !isAgentLocked,
                                 label = { Text(strings.enterOtpPlaceholder) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
@@ -449,6 +495,7 @@ fun CashVaultScreen(
                                     .testTag("vault_otp_input_${drop.id}")
                             )
                             Button(
+                                enabled = !isAgentLocked,
                                 onClick = {
                                     if (enteredOtp.length == 6) {
                                         if (activity != null) {

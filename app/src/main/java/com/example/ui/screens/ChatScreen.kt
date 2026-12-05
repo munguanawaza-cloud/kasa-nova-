@@ -50,7 +50,11 @@ fun ChatScreen(
     onSendMessage: (senderRole: String, senderName: String, text: String) -> Unit
 ) {
     val strings = LocalKasaStrings.current
-    var senderRole by remember { mutableStateOf("OWNER") }
+    val isArabic = strings.navHome == "الرئيسية"
+    val isCloudVerified = state.isCloudSignedIn && state.userClaims != null
+    val verifiedRole = if (state.userClaims?.isOwner == true) "OWNER" else "AGENT"
+    var localRole by remember { mutableStateOf("OWNER") }
+    val senderRole = if (isCloudVerified) verifiedRole else localRole
     var messageInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -73,11 +77,15 @@ fun ChatScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Role Switcher (Owner / Agent)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Role Switcher (locked to verified auth claim when signed in)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             FilterChip(
                 selected = senderRole == "OWNER",
-                onClick = { senderRole = "OWNER" },
+                enabled = !isCloudVerified,
+                onClick = { localRole = "OWNER" },
                 label = { Text(strings.roleOwner) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = SovereignGold,
@@ -87,7 +95,8 @@ fun ChatScreen(
             )
             FilterChip(
                 selected = senderRole == "AGENT",
-                onClick = { senderRole = "AGENT" },
+                enabled = !isCloudVerified,
+                onClick = { localRole = "AGENT" },
                 label = { Text(strings.roleAgent) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = SovereignGold,
@@ -95,6 +104,14 @@ fun ChatScreen(
                 ),
                 modifier = Modifier.testTag("chat_role_agent")
             )
+            if (isCloudVerified) {
+                Text(
+                    text = if (isArabic) "موثق: $verifiedRole" else "Vérifié: $verifiedRole",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SovereignGold,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))

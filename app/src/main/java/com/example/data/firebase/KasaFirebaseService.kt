@@ -34,6 +34,20 @@ object KasaFirebaseService {
     private fun isRobolectric(): Boolean =
         "robolectric".equals(Build.FINGERPRINT, ignoreCase = true)
 
+    private fun resolveFirestore(appContext: Context): FirebaseFirestore {
+        val dbIdRes = appContext.resources.getIdentifier(
+            "firestore_database_id",
+            "string",
+            appContext.packageName
+        )
+        val dbId = if (dbIdRes != 0) appContext.getString(dbIdRes).trim() else ""
+        return if (dbId.isNotBlank() && dbId != "(default)") {
+            FirebaseFirestore.getInstance(FirebaseApp.getInstance(), dbId)
+        } else {
+            FirebaseFirestore.getInstance()
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun initialize(context: Context) {
         val appContext = context.applicationContext
@@ -46,14 +60,14 @@ object KasaFirebaseService {
                 FirebaseApp.initializeApp(appContext)
             }
             if (FirebaseApp.getApps(appContext).isNotEmpty()) {
-                FirebaseFirestore.getInstance().firestoreSettings = firestoreSettings {
+                resolveFirestore(appContext).firestoreSettings = firestoreSettings {
                     isPersistenceEnabled = true
                 }
                 getAnalyticsOrNull(appContext)?.apply {
                     setAnalyticsCollectionEnabled(true)
                     setUserProperty("app_mode", "offline_first")
                 }
-                CrashReporter.logBreadcrumb(TAG, "Firebase Auth, Firestore persistence, and Analytics initialized")
+                CrashReporter.logBreadcrumb(TAG, "Firebase Auth, Firestore named DB persistence, and Analytics initialized")
             }
         }.onFailure { err ->
             CrashReporter.logBreadcrumb(TAG, "Firebase initialization skipped: ${err.message}")
@@ -86,7 +100,7 @@ object KasaFirebaseService {
                 FirebaseApp.initializeApp(appContext)
             }
             if (FirebaseApp.getApps(appContext).isEmpty()) return@runCatching null
-            FirebaseFirestore.getInstance()
+            resolveFirestore(appContext)
         }.onFailure { err ->
             CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
         }.getOrNull()

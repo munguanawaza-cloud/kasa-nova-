@@ -54,6 +54,7 @@ class MainActivity : FragmentActivity() {
 
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        com.example.data.firebase.KasaFirebaseService.initialize(applicationContext)
         enableEdgeToEdge()
 
         val crashText = runCatching {

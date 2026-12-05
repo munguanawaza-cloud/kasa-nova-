@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Description
@@ -91,7 +92,10 @@ fun CrmScreen(
         gpsLat: Double,
         gpsLng: Double,
         source: String,
-        loyaltyPoints: Int
+        loyaltyPoints: Int,
+        zone: String,
+        notes: String,
+        createdAt: Long
     ) -> Unit
 ) {
     val strings = LocalKasaStrings.current
@@ -103,7 +107,8 @@ fun CrmScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showOnlyPotential by remember { mutableStateOf(false) }
     var selectedProfile by remember { mutableStateOf<CustomerEntity?>(null) }
-    var showAddCustomerDialog by remember { mutableStateOf(false) }
+    var editingCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
+    var showCustomerEditorDialog by remember { mutableStateOf(false) }
     var showCsvExportDialog by remember { mutableStateOf(false) }
 
     val potentialCount = remember(state.customers) {
@@ -118,7 +123,9 @@ fun CrmScreen(
                 customer.name.lowercase().contains(q) ||
                 customer.address.lowercase().contains(q) ||
                 customer.phone.lowercase().contains(q) ||
-                customer.source.lowercase().contains(q)
+                customer.source.lowercase().contains(q) ||
+                customer.zone.lowercase().contains(q) ||
+                customer.notes.lowercase().contains(q)
             matchesStatus && matchesQuery
         }
     }
@@ -127,7 +134,10 @@ fun CrmScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { showAddCustomerDialog = true },
+                onClick = {
+                    editingCustomer = null
+                    showCustomerEditorDialog = true
+                },
                 containerColor = SovereignGold,
                 modifier = Modifier.testTag("add_customer_fab")
             ) {
@@ -238,6 +248,23 @@ fun CrmScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (customer.zone.isNotBlank() || customer.createdAt > 0L) {
+                                    val datePart = if (customer.createdAt > 0L) " · ${TimeUtils.formatDateOnly(customer.createdAt)}" else ""
+                                    val zonePart = if (customer.zone.isNotBlank()) "Zone: ${customer.zone}" else ""
+                                    Text(
+                                        text = "$zonePart$datePart".trim(' ', '·'),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SovereignGold
+                                    )
+                                }
+                                if (customer.notes.isNotBlank()) {
+                                    Text(
+                                        text = customer.notes,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(
@@ -331,6 +358,19 @@ fun CrmScreen(
                                     )
                                 }
                                 IconButton(
+                                    onClick = {
+                                        editingCustomer = customer
+                                        showCustomerEditorDialog = true
+                                    },
+                                    modifier = Modifier.testTag("edit_customer_${customer.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = strings.editCustomer,
+                                        tint = SovereignGold
+                                    )
+                                }
+                                IconButton(
                                     onClick = { openDialer(context, customer.phone) },
                                     modifier = Modifier.testTag("call_customer_${customer.id}")
                                 ) {
@@ -417,16 +457,23 @@ fun CrmScreen(
                 val waMsg = PdfGenerator.formatStatementWhatsAppMessage(cust, customerSales, customerPayments)
                 openWhatsAppMessage(context, cust.phone, waMsg)
             },
-            onCall = { openDialer(context, cust.phone) }
+            onCall = { openDialer(context, cust.phone) },
+            onEdit = {
+                selectedProfile = null
+                editingCustomer = cust
+                showCustomerEditorDialog = true
+            }
         )
     }
 
-    if (showAddCustomerDialog) {
-        AddCustomerDialog(
-            onDismiss = { showAddCustomerDialog = false },
-            onSave = { name, phone, address, lat, lng, source ->
-                onSaveCustomer(0L, name, phone, address, lat, lng, source, 0)
-                showAddCustomerDialog = false
+    if (showCustomerEditorDialog) {
+        CustomerEditorDialog(
+            initial = editingCustomer,
+            isArabic = isArabic,
+            onDismiss = { showCustomerEditorDialog = false },
+            onSave = { id, name, phone, address, lat, lng, source, loyalty, zone, notes, createdAt ->
+                onSaveCustomer(id, name, phone, address, lat, lng, source, loyalty, zone, notes, createdAt)
+                showCustomerEditorDialog = false
             }
         )
     }
@@ -444,74 +491,119 @@ fun CrmScreen(
 }
 
 @Composable
-private fun AddCustomerDialog(
+private fun CustomerEditorDialog(
+    initial: CustomerEntity?,
+    isArabic: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Double, Double, String) -> Unit
+    onSave: (Long, String, String, String, Double, Double, String, Int, String, String, Long) -> Unit
 ) {
     val strings = LocalKasaStrings.current
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("+243 ") }
-    var address by remember { mutableStateOf("Kolwezi") }
-    var latText by remember { mutableStateOf(TimeUtils.GOLF_ISTM_LAT.toString()) }
-    var lngText by remember { mutableStateOf(TimeUtils.GOLF_ISTM_LNG.toString()) }
-    var source by remember { mutableStateOf(CustomerSource.WHATSAPP) }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var phone by remember { mutableStateOf(initial?.phone ?: "+243 ") }
+    var address by remember { mutableStateOf(initial?.address ?: "Kolwezi") }
+    var zone by remember { mutableStateOf(initial?.zone ?: "") }
+    var notes by remember { mutableStateOf(initial?.notes ?: "") }
+    var latText by remember { mutableStateOf((initial?.gpsLat ?: TimeUtils.GOLF_ISTM_LAT).toString()) }
+    var lngText by remember { mutableStateOf((initial?.gpsLng ?: TimeUtils.GOLF_ISTM_LNG).toString()) }
+    var loyaltyText by remember { mutableStateOf((initial?.loyaltyPoints ?: 0).toString()) }
+    var source by remember { mutableStateOf(initial?.source ?: CustomerSource.WHATSAPP) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(strings.addCustomer) },
+        title = { Text(if (initial == null) strings.addCustomer else strings.editCustomer) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(strings.customerName) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text(strings.phone) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = { Text(strings.address) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(strings.customerSourceLabel, style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CustomerSource.ALL.forEach { src ->
-                        FilterChip(
-                            selected = source == src,
-                            onClick = { source = src },
-                            label = { Text(src) }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(strings.customerName) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it },
+                        label = { Text(strings.phone) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = { address = it },
+                        label = { Text(strings.address) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = zone,
+                        onValueChange = { zone = it },
+                        label = { Text(if (isArabic) "المنطقة / خط السير" else "Zone / Quartier") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text(if (isArabic) "ملاحظات العميل" else "Notes client") },
+                        singleLine = false,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    Text(strings.customerSourceLabel, style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CustomerSource.ALL.forEach { src ->
+                            FilterChip(
+                                selected = source == src,
+                                onClick = { source = src },
+                                label = { Text(src) }
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = latText,
+                            onValueChange = { latText = it },
+                            label = { Text("GPS Lat") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = lngText,
+                            onValueChange = { lngText = it },
+                            label = { Text("GPS Lng") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = latText,
-                        onValueChange = { latText = it },
-                        label = { Text("GPS Lat") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = lngText,
-                        onValueChange = { lngText = it },
-                        label = { Text("GPS Lng") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                if (initial != null) {
+                    item {
+                        OutlinedTextField(
+                            value = loyaltyText,
+                            onValueChange = { loyaltyText = it },
+                            label = { Text(strings.loyaltyPointsLabel) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         },
@@ -520,12 +612,17 @@ private fun AddCustomerDialog(
                 onClick = {
                     if (name.isNotBlank()) {
                         onSave(
+                            initial?.id ?: 0L,
                             name,
                             phone,
                             address,
                             latText.toDoubleOrNull() ?: TimeUtils.GOLF_ISTM_LAT,
                             lngText.toDoubleOrNull() ?: TimeUtils.GOLF_ISTM_LNG,
-                            source
+                            source,
+                            (loyaltyText.toIntOrNull() ?: initial?.loyaltyPoints ?: 0).coerceAtLeast(0),
+                            zone,
+                            notes,
+                            initial?.createdAt ?: 0L
                         )
                     }
                 },
@@ -553,7 +650,8 @@ private fun CustomerAccountDialog(
     onShareReceiptWhatsApp: (PaymentEntity) -> Unit,
     onShareStatementPdf: () -> Unit,
     onShareStatementWhatsApp: () -> Unit,
-    onCall: () -> Unit
+    onCall: () -> Unit,
+    onEdit: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
     val usdSales = remember(sales) { sales.filter { it.currency == CurrencyCode.USD } }
@@ -590,8 +688,27 @@ private fun CustomerAccountDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (customer.zone.isNotBlank() || customer.createdAt > 0L) {
+                        val dateText = if (customer.createdAt > 0L) TimeUtils.formatDateOnly(customer.createdAt) else ""
+                        val zoneText = if (customer.zone.isNotBlank()) customer.zone else ""
+                        Text(
+                            text = listOf(zoneText, dateText).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SovereignGold
+                        )
+                    }
+                    if (customer.notes.isNotBlank()) {
+                        Text(
+                            text = customer.notes,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = onEdit, modifier = Modifier.testTag("account_dialog_edit_button")) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Modifier", tint = SovereignGold)
+                    }
                     IconButton(onClick = onCall, modifier = Modifier.testTag("account_dialog_call_button")) {
                         Icon(Icons.Filled.Call, contentDescription = "Appeler", tint = UsdEmerald)
                     }

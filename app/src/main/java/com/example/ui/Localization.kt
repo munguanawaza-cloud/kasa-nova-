@@ -128,7 +128,15 @@ data class KasaStrings(
     val navCollections: String,
     val navStock: String,
     val navCrm: String,
-    val navAi: String
+    val navAi: String,
+    val financialSummaryTitle: String,
+    val reportsCenterTitle: String,
+    val fxExchangeTitle: String,
+    val diagnosticsTitle: String,
+    val editCustomer: String,
+    val cancelSaleRestock: String,
+    val stockMovementsTitle: String,
+    val ownerOnlyActionNotice: String
 )
 
 val FrenchStrings = KasaStrings(
@@ -142,7 +150,7 @@ val FrenchStrings = KasaStrings(
     strictCurrencyRule = "Règle stricte : USD et CDF séparés · Aucune conversion automatique",
     salesBySourceTitle = "Ventes par Source Marketing",
     pendingCashDropsTitle = "Coffre-Fort : Dépôts Cash en Attente",
-    enterOtpPlaceholder = "Code OTP (4 chiffres)",
+    enterOtpPlaceholder = "Code OTP (6 chiffres)",
     confirmOtpButton = "Valider OTP",
     otpInvalidError = "Code OTP incorrect. Vérifiez auprès de l'agent.",
     otpConfirmedSuccess = "Dépôt confirmé dans le coffre (COMPLETED).",
@@ -252,7 +260,15 @@ val FrenchStrings = KasaStrings(
     navCollections = "Crédits",
     navStock = "Stock",
     navCrm = "CRM",
-    navAi = "AI"
+    navAi = "AI",
+    financialSummaryTitle = "Comptabilité de Gestion (USD & CDF Isolés)",
+    reportsCenterTitle = "Rapports Officiels (9 PDF / CSV)",
+    fxExchangeTitle = "Change Manuel USD ↔ CDF",
+    diagnosticsTitle = "Diagnostics & Journaux",
+    editCustomer = "Modifier Client",
+    cancelSaleRestock = "Annuler & Restocker",
+    stockMovementsTitle = "Mouvements de Stock",
+    ownerOnlyActionNotice = "Action réservée au Propriétaire (OWNER)"
 )
 
 val ArabicStrings = KasaStrings(
@@ -266,7 +282,7 @@ val ArabicStrings = KasaStrings(
     strictCurrencyRule = "قاعدة صارمة: دفاتر USD و CDF منفصلة تماماً دون تحويل تلقائي",
     salesBySourceTitle = "المبيعات حسب مصدر التسويق",
     pendingCashDropsTitle = "الخزينة: إيداعات نقدية بانتظار OTP",
-    enterOtpPlaceholder = "أدخل رمز OTP (4 أرقام)",
+    enterOtpPlaceholder = "أدخل رمز OTP (6 أرقام)",
     confirmOtpButton = "تأكيد OTP",
     otpInvalidError = "رمز OTP غير صحيح. تحقق مع المندوب.",
     otpConfirmedSuccess = "تم تأكيد استلام النقد في الخزينة (COMPLETED).",
@@ -376,7 +392,15 @@ val ArabicStrings = KasaStrings(
     navCollections = "تحصيل",
     navStock = "مخزون",
     navCrm = "العملاء",
-    navAi = "الذكاء"
+    navAi = "الذكاء",
+    financialSummaryTitle = "المحاسبة الإدارية (فصل تام USD و CDF)",
+    reportsCenterTitle = "مركز التقارير الرسمية (9 تقارير PDF / CSV)",
+    fxExchangeTitle = "الصرف اليدوي USD ↔ CDF",
+    diagnosticsTitle = "التشخيص وسجل الأخطاء",
+    editCustomer = "تعديل بيانات العميل",
+    cancelSaleRestock = "إلغاء وإرجاع للمخزون",
+    stockMovementsTitle = "حركات المخزون",
+    ownerOnlyActionNotice = "هذا الإجراء مخصص للمالك فقط (OWNER)"
 )
 
 val LocalKasaStrings = staticCompositionLocalOf { ArabicStrings }

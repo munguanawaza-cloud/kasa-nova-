@@ -47,12 +47,14 @@ service cloud.firestore {
           && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
           && (!('address' in request.resource.data) || (request.resource.data.address is string && request.resource.data.address.size() <= 200))
           && (!('source' in request.resource.data) || (request.resource.data.source is string && request.resource.data.source.size() <= 50));
-        allow update: if isOwner(shopId)
-          && request.resource.data.name is string && request.resource.data.name.size() <= 120;
+        allow update: if isShopMember(shopId)
+          && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+          && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+          && (!('address' in request.resource.data) || (request.resource.data.address is string && request.resource.data.address.size() <= 200));
         allow delete: if isOwner(shopId);
       }
 
-      // Sales: agent reads only own docs; owner reads all; create requires userId == request.auth.uid, amount number > 0, currency in ["USD","CDF"], hasOnly
+      // Sales: agent reads only own docs; owner reads all; agent may update only payment progress on own sales
       match /sales/{saleId} {
         allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
         allow create: if isShopMember(shopId) 
@@ -65,13 +67,22 @@ service cloud.firestore {
             'userId', 'amount', 'currency', 'localId', 'customerId', 'productId',
             'customerName', 'productName', 'customerSource', 'type', 'quantity',
             'totalPrice', 'profitAmount', 'paidAmount', 'remainingAmount', 'dueDate',
-            'signaturePath', 'isGiveawayEntry', 'dayKey', 'createdAt', 'updatedAt'
+            'signaturePath', 'isGiveawayEntry', 'installmentCount', 'isCancelled',
+            'cancellationReason', 'cancelledAt', 'dayKey', 'createdAt', 'updatedAt'
           ])
           && (!('customerName' in request.resource.data) || (request.resource.data.customerName is string && request.resource.data.customerName.size() <= 120))
           && (!('productName' in request.resource.data) || (request.resource.data.productName is string && request.resource.data.productName.size() <= 120))
           && (!('type' in request.resource.data) || (request.resource.data.type in ['CASH', 'INSTALLMENT', 'PROMISE']))
           && (!('signaturePath' in request.resource.data) || (request.resource.data.signaturePath is string && request.resource.data.signaturePath.size() <= 300));
-        allow update, delete: if isOwner(shopId);
+        allow update: if isOwner(shopId) || (
+          isAgent(shopId)
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.amount == resource.data.amount
+          && request.resource.data.currency == resource.data.currency
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount', 'remainingAmount', 'updatedAt'])
+        );
+        allow delete: if isOwner(shopId);
       }
 
       match /products/{productId} {
@@ -90,7 +101,10 @@ service cloud.firestore {
           && request.resource.data.amount > 0
           && request.resource.data.currency in ['USD', 'CDF']
           && request.resource.data.keys().hasAll(['userId', 'amount', 'currency'])
-          && request.resource.data.keys().hasOnly(['userId', 'amount', 'currency', 'localId', 'title', 'dayKey', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly([
+            'userId', 'amount', 'currency', 'localId', 'title', 'category',
+            'responsibleName', 'note', 'receiptUri', 'dayKey', 'createdAt', 'updatedAt'
+          ])
           && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200));
         allow update, delete: if isOwner(shopId);
       }
@@ -122,7 +136,37 @@ service cloud.firestore {
         allow read: if isShopMember(shopId);
         allow create: if isShopMember(shopId)
           && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderRole == (isOwner(shopId) ? 'OWNER' : 'AGENT')
           && request.resource.data.text is string && request.resource.data.text.size() <= 1000;
+        allow update, delete: if isOwner(shopId);
+      }
+
+      match /work_shifts/{shiftId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create, update: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid;
+        allow delete: if isOwner(shopId);
+      }
+
+      match /cash_reconciliations/{recId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid;
+        allow update, delete: if isOwner(shopId);
+      }
+
+      match /currency_exchanges/{fxId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.fromAmount is number && request.resource.data.fromAmount > 0;
+        allow update, delete: if isOwner(shopId);
+      }
+
+      match /stock_movements/{movId} {
+        allow read: if isShopMember(shopId);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid;
         allow update, delete: if isOwner(shopId);
       }
 

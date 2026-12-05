@@ -25,7 +25,9 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TableChart
@@ -70,6 +72,7 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.ui.AppLanguage
 import com.example.ui.DashboardViewModel
+import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.OverdueCrimson
@@ -88,6 +91,9 @@ private enum class ChannelChoice(val labelFr: String, val labelAr: String) {
 
 @Composable
 fun DashboardScreen(
+    kasaState: KasaUiState? = null,
+    onRecordExchange: (fromCurrency: String, fromAmount: Double, rate: Double, note: String) -> Unit = { _, _, _, _ -> },
+    onShowMessage: (String) -> Unit = {},
     dashboardViewModel: DashboardViewModel = viewModel()
 ) {
     val strings = LocalKasaStrings.current
@@ -103,6 +109,8 @@ fun DashboardScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showCsvExportDialog by remember { mutableStateOf(false) }
+    var showFxDialog by remember { mutableStateOf(false) }
+    var showReportsDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -182,6 +190,37 @@ fun DashboardScreen(
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (kasaState != null) {
+                                    TextButton(
+                                        onClick = { showFxDialog = true },
+                                        modifier = Modifier.testTag("cashflow_fx_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CurrencyExchange,
+                                            contentDescription = strings.fxExchangeTitle,
+                                            tint = SovereignGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "FX",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SovereignGold,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { showReportsDialog = true },
+                                        modifier = Modifier.testTag("cashflow_reports_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PictureAsPdf,
+                                            contentDescription = strings.reportsCenterTitle,
+                                            tint = SovereignGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                                 TextButton(
                                     onClick = { showCsvExportDialog = true },
                                     modifier = Modifier.testTag("cashflow_export_csv_button")
@@ -443,6 +482,27 @@ fun DashboardScreen(
                     snackbarHostState.showSnackbar(message)
                 }
             }
+        )
+    }
+
+    if (showFxDialog && kasaState != null) {
+        CurrencyExchangeDialog(
+            state = kasaState,
+            isArabic = isArabic,
+            onDismiss = { showFxDialog = false },
+            onSubmit = { fromCurr, fromAmt, rate, note ->
+                onRecordExchange(fromCurr, fromAmt, rate, note)
+                showFxDialog = false
+            }
+        )
+    }
+
+    if (showReportsDialog && kasaState != null) {
+        ReportsCenterDialog(
+            state = kasaState,
+            isArabic = isArabic,
+            onDismiss = { showReportsDialog = false },
+            onMessage = onShowMessage
         )
     }
 }

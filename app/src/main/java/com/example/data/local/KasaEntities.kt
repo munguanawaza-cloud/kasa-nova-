@@ -36,6 +36,27 @@ object ProductCategory {
     val ALL = listOf(CUISINE, BEAUTE, MAISON)
 }
 
+object ExpenseCategory {
+    const val FUEL = "Carburant"
+    const val DELIVERY = "Livraison"
+    const val RENT = "Loyer"
+    const val SUPPLIES = "Fournitures"
+    const val TELECOM = "Communication"
+    const val PAYROLL = "Salaires"
+    const val EXCHANGE = "Change"
+    const val REFUND = "Remboursement"
+    const val OTHER = "Autre"
+
+    val ALL = listOf(FUEL, DELIVERY, RENT, SUPPLIES, TELECOM, PAYROLL, OTHER)
+}
+
+object StockMovementReason {
+    const val SALE = "SALE"
+    const val RETURN = "RETURN"
+    const val RESTOCK = "RESTOCK"
+    const val ADJUSTMENT = "ADJUSTMENT"
+}
+
 @Entity(tableName = "customers")
 data class CustomerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -47,6 +68,9 @@ data class CustomerEntity(
     val source: String = CustomerSource.WHATSAPP,
     val status: String = CustomerStatus.ACTIVE,
     @ColumnInfo(name = "loyalty_points") val loyaltyPoints: Int = 0,
+    val zone: String = "",
+    val notes: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long = 0L,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false,
     @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
 )
@@ -62,13 +86,26 @@ data class ProductEntity(
     @ColumnInfo(name = "price_cdf") val priceCdf: Double,
     @ColumnInfo(name = "stock_quantity") val stockQuantity: Int,
     @ColumnInfo(name = "video_url") val videoUrl: String = "",
+    val sku: String = "",
+    @ColumnInfo(name = "installment_price_usd") val installmentPriceUsd: Double = 0.0,
+    @ColumnInfo(name = "installment_price_cdf") val installmentPriceCdf: Double = 0.0,
+    @ColumnInfo(name = "min_stock_threshold") val minStockThreshold: Int = 5,
+    @ColumnInfo(name = "created_at") val createdAt: Long = 0L,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false,
     @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun unitPrice(currency: String): Double = if (currency == CurrencyCode.USD) priceUsd else priceCdf
+    fun unitPrice(currency: String, isInstallment: Boolean): Double {
+        if (!isInstallment) return unitPrice(currency)
+        return if (currency == CurrencyCode.USD) {
+            if (installmentPriceUsd > 0.0) installmentPriceUsd else priceUsd
+        } else {
+            if (installmentPriceCdf > 0.0) installmentPriceCdf else priceCdf
+        }
+    }
     fun unitCost(currency: String): Double = if (currency == CurrencyCode.USD) costUsd else costCdf
     fun unitProfit(currency: String): Double = unitPrice(currency) - unitCost(currency)
-    val isLowStock: Boolean get() = stockQuantity < 5
+    val isLowStock: Boolean get() = stockQuantity < minStockThreshold.coerceAtLeast(1)
 }
 
 @Entity(tableName = "sales")
@@ -89,6 +126,10 @@ data class SaleEntity(
     @ColumnInfo(name = "due_date") val dueDate: Long = 0L,
     @ColumnInfo(name = "signature_path") val signaturePath: String = "",
     @ColumnInfo(name = "is_giveaway_entry") val isGiveawayEntry: Boolean = false,
+    @ColumnInfo(name = "installment_count") val installmentCount: Int = 1,
+    @ColumnInfo(name = "is_cancelled") val isCancelled: Boolean = false,
+    @ColumnInfo(name = "cancellation_reason") val cancellationReason: String = "",
+    @ColumnInfo(name = "cancelled_at") val cancelledAt: Long = 0L,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "day_key") val dayKey: String,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
@@ -115,6 +156,10 @@ data class ExpenseEntity(
     val currency: String, // USD or CDF
     @ColumnInfo(name = "expense_date") val expenseDate: Long,
     @ColumnInfo(name = "day_key") val dayKey: String,
+    val category: String = ExpenseCategory.OTHER,
+    @ColumnInfo(name = "responsible_name") val responsibleName: String = "",
+    val note: String = "",
+    @ColumnInfo(name = "receipt_uri") val receiptUri: String = "",
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
 
@@ -175,7 +220,50 @@ data class CashReconciliationEntity(
     val status: String, // MATCHED or DISCREPANCY
     val note: String = "",
     @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "is_locked") val isLocked: Boolean = true,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
 
+@Entity(tableName = "stock_movements")
+data class StockMovementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "product_id") val productId: Long,
+    @ColumnInfo(name = "product_name") val productName: String,
+    val delta: Int,
+    @ColumnInfo(name = "quantity_before") val quantityBefore: Int,
+    @ColumnInfo(name = "quantity_after") val quantityAfter: Int,
+    val reason: String,
+    val note: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
+
+@Entity(tableName = "installment_schedules")
+data class InstallmentScheduleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "sale_id") val saleId: Long,
+    @ColumnInfo(name = "installment_number") val installmentNumber: Int,
+    @ColumnInfo(name = "due_date") val dueDate: Long,
+    @ColumnInfo(name = "amount_due") val amountDue: Double,
+    @ColumnInfo(name = "amount_paid") val amountPaid: Double = 0.0,
+    val currency: String,
+    val status: String = "PENDING", // PENDING, PARTIAL, PAID, CANCELLED
+    @ColumnInfo(name = "paid_at") val paidAt: Long = 0L,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
+
+@Entity(tableName = "currency_exchanges")
+data class CurrencyExchangeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "from_currency") val fromCurrency: String,
+    @ColumnInfo(name = "from_amount") val fromAmount: Double,
+    val rate: Double,
+    @ColumnInfo(name = "to_currency") val toCurrency: String,
+    @ColumnInfo(name = "to_amount") val toAmount: Double,
+    @ColumnInfo(name = "actor_name") val actorName: String = "Caissier",
+    val note: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "day_key") val dayKey: String,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
 

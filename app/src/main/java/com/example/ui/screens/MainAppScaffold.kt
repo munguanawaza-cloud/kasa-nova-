@@ -205,12 +205,22 @@ fun MainAppScaffold(
             LocalKasaStrings provides strings,
             LocalLayoutDirection provides layoutDir
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(kasaAmbientBackgroundBrush(state.isDarkTheme))
-            ) {
-                val useRail = maxWidth >= 600.dp
+            val pendingClaims = state.userClaims
+            if (state.isPendingApproval && pendingClaims != null) {
+                WaitingForApprovalScreen(
+                    claims = pendingClaims,
+                    onRefreshClaims = kasaViewModel::refreshUserClaims,
+                    onSignOut = onSignOut,
+                    onContinueOffline = kasaViewModel::dismissPendingApproval,
+                    isRefreshing = state.isRefreshingClaims
+                )
+            } else {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(kasaAmbientBackgroundBrush(state.isDarkTheme))
+                ) {
+                    val useRail = maxWidth >= 600.dp
 
                 Scaffold(
                     containerColor = Color.Transparent,
@@ -269,16 +279,39 @@ fun MainAppScaffold(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    SyncModeIndicatorPill(
-                                        isCloudSynced = isCloudSynced,
-                                        isSyncing = state.isSyncing,
-                                        isDarkTheme = state.isDarkTheme,
-                                        label = when {
-                                            state.isSyncing -> strings.modeSyncing
-                                            isCloudSynced -> strings.modeCloudSynced
-                                            else -> strings.modeLocalOnly
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        SyncModeIndicatorPill(
+                                            isCloudSynced = isCloudSynced,
+                                            isSyncing = state.isSyncing,
+                                            isDarkTheme = state.isDarkTheme,
+                                            label = when {
+                                                state.isSyncing -> strings.modeSyncing
+                                                isCloudSynced -> strings.modeCloudSynced
+                                                else -> strings.modeLocalOnly
+                                            }
+                                        )
+                                        val roleBadge = when {
+                                            state.isCloudSignedIn && state.userClaims?.isOwner == true -> "OWNER"
+                                            state.isCloudSignedIn && state.userClaims?.isAgent == true -> "AGENT"
+                                            else -> "LOCAL"
                                         }
-                                    )
+                                        Surface(
+                                            color = SovereignGold.copy(alpha = 0.16f),
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, SovereignGold.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = roleBadge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SovereignGold,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             },
                             actions = {
@@ -421,11 +454,23 @@ fun MainAppScaffold(
                                     onNavigateLeadFinder = { navController.navigate(KasaRoutes.ROUTE_LEAD_FINDER) },
                                     onNavigateAuth = { navController.navigate(KasaRoutes.ROUTE_AUTH) },
                                     onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) },
-                                    onToggleWorkShift = kasaViewModel::toggleWorkShift
+                                    onToggleWorkShift = kasaViewModel::toggleWorkShift,
+                                    onRecordExchange = { fromCurr, amt, rate, note ->
+                                        kasaViewModel.recordCurrencyExchange(fromCurr, amt, rate, note)
+                                    },
+                                    onRefreshErrorLogs = kasaViewModel::refreshErrorLogs,
+                                    onClearErrorLogs = kasaViewModel::clearErrorLogs,
+                                    onShowMessage = kasaViewModel::showBanner
                                 )
                             }
                             composable(KasaRoutes.ROUTE_CASH_FLOW) {
-                                DashboardScreen()
+                                DashboardScreen(
+                                    kasaState = state,
+                                    onRecordExchange = { fromCurr, amt, rate, note ->
+                                        kasaViewModel.recordCurrencyExchange(fromCurr, amt, rate, note)
+                                    },
+                                    onShowMessage = kasaViewModel::showBanner
+                                )
                             }
                             composable(KasaRoutes.ROUTE_LEAD_FINDER) {
                                 AiLeadFinderScreen(
@@ -439,6 +484,9 @@ fun MainAppScaffold(
                                 NewSaleScreen(
                                     state = state,
                                     onCreateSale = kasaViewModel::createSale,
+                                    onCancelSale = { saleId, reason ->
+                                        kasaViewModel.cancelSale(saleId, reason)
+                                    },
                                     onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) }
                                 )
                             }
@@ -449,7 +497,7 @@ fun MainAppScaffold(
                                     onAdjustStock = kasaViewModel::adjustStock
                                 )
                             }
-                                composable(KasaRoutes.ROUTE_COLLECTIONS) {
+                            composable(KasaRoutes.ROUTE_COLLECTIONS) {
                                 CollectionsScreen(
                                     state = state,
                                     onReceivePayment = { sale, amount, channel, onSuccess, onError ->
@@ -551,9 +599,10 @@ fun MainAppScaffold(
                     }
                 }
             }
+            }
         }
     }
-    }
+}
 }
 
 @Composable

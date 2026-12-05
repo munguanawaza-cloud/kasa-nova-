@@ -37,7 +37,7 @@ object OperationalAnalytics {
         dayKey: String,
         workedHours: Double
     ): ContributionMetrics {
-        val daySales = sales.filter { it.dayKey == dayKey }
+        val daySales = sales.filter { it.dayKey == dayKey && !it.isCancelled }
         val dayExpenses = expenses.filter { it.dayKey == dayKey }
 
         val grossProfitUsd = daySales

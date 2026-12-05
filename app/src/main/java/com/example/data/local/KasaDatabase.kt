@@ -49,9 +49,12 @@ class KasaTransactionConverters {
         ChatEntity::class,
         TransactionEntity::class,
         WorkShiftEntity::class,
-        CashReconciliationEntity::class
+        CashReconciliationEntity::class,
+        StockMovementEntity::class,
+        InstallmentScheduleEntity::class,
+        CurrencyExchangeEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(KasaTransactionConverters::class)
@@ -65,6 +68,9 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun transactionDao(): TransactionDao
     abstract fun workShiftDao(): WorkShiftDao
     abstract fun cashReconciliationDao(): CashReconciliationDao
+    abstract fun stockMovementDao(): StockMovementDao
+    abstract fun installmentScheduleDao(): InstallmentScheduleDao
+    abstract fun currencyExchangeDao(): CurrencyExchangeDao
 
     companion object {
         const val DB_NAME = "kasa_nova_offline.db"
@@ -77,13 +83,15 @@ abstract class KasaDatabase : RoomDatabase() {
         val MIGRATION_3_4: Migration = nonDestructiveMigration(3, 4)
         val MIGRATION_4_5: Migration = nonDestructiveMigration(4, 5)
         val MIGRATION_5_6: Migration = nonDestructiveMigration(5, 6)
+        val MIGRATION_6_7: Migration = nonDestructiveMigration(6, 7)
 
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
             MIGRATION_4_5,
-            MIGRATION_5_6
+            MIGRATION_5_6,
+            MIGRATION_6_7
         )
 
         private fun nonDestructiveMigration(startVersion: Int, endVersion: Int): Migration {
@@ -96,7 +104,7 @@ abstract class KasaDatabase : RoomDatabase() {
 
         private fun ensureSchemaPreservingData(db: SupportSQLiteDatabase) {
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `customers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `phone` TEXT NOT NULL, `address` TEXT NOT NULL, `gps_lat` REAL NOT NULL, `gps_lng` REAL NOT NULL, `source` TEXT NOT NULL, `status` TEXT NOT NULL, `loyalty_points` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS `customers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `phone` TEXT NOT NULL, `address` TEXT NOT NULL, `gps_lat` REAL NOT NULL, `gps_lng` REAL NOT NULL, `source` TEXT NOT NULL, `status` TEXT NOT NULL, `loyalty_points` INTEGER NOT NULL, `zone` TEXT NOT NULL, `notes` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
             )
             addMissingColumns(
                 db, "customers",
@@ -106,13 +114,16 @@ abstract class KasaDatabase : RoomDatabase() {
                     "source" to "TEXT NOT NULL DEFAULT 'WhatsApp'",
                     "status" to "TEXT NOT NULL DEFAULT 'ACTIVE'",
                     "loyalty_points" to "INTEGER NOT NULL DEFAULT 0",
+                    "zone" to "TEXT NOT NULL DEFAULT ''",
+                    "notes" to "TEXT NOT NULL DEFAULT ''",
+                    "created_at" to "INTEGER NOT NULL DEFAULT 0",
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0",
                     "updated_at" to "INTEGER NOT NULL DEFAULT 0"
                 )
             )
 
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `products` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `category` TEXT NOT NULL, `cost_usd` REAL NOT NULL, `cost_cdf` REAL NOT NULL, `price_usd` REAL NOT NULL, `price_cdf` REAL NOT NULL, `stock_quantity` INTEGER NOT NULL, `video_url` TEXT NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS `products` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `category` TEXT NOT NULL, `cost_usd` REAL NOT NULL, `cost_cdf` REAL NOT NULL, `price_usd` REAL NOT NULL, `price_cdf` REAL NOT NULL, `stock_quantity` INTEGER NOT NULL, `video_url` TEXT NOT NULL, `sku` TEXT NOT NULL, `installment_price_usd` REAL NOT NULL, `installment_price_cdf` REAL NOT NULL, `min_stock_threshold` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
             )
             addMissingColumns(
                 db, "products",
@@ -124,13 +135,18 @@ abstract class KasaDatabase : RoomDatabase() {
                     "price_cdf" to "REAL NOT NULL DEFAULT 0.0",
                     "stock_quantity" to "INTEGER NOT NULL DEFAULT 0",
                     "video_url" to "TEXT NOT NULL DEFAULT ''",
+                    "sku" to "TEXT NOT NULL DEFAULT ''",
+                    "installment_price_usd" to "REAL NOT NULL DEFAULT 0.0",
+                    "installment_price_cdf" to "REAL NOT NULL DEFAULT 0.0",
+                    "min_stock_threshold" to "INTEGER NOT NULL DEFAULT 5",
+                    "created_at" to "INTEGER NOT NULL DEFAULT 0",
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0",
                     "updated_at" to "INTEGER NOT NULL DEFAULT 0"
                 )
             )
 
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `sales` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `customer_id` INTEGER NOT NULL, `product_id` INTEGER NOT NULL, `customer_name` TEXT NOT NULL, `product_name` TEXT NOT NULL, `customer_source` TEXT NOT NULL, `type` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `total_price` REAL NOT NULL, `profit_amount` REAL NOT NULL, `currency` TEXT NOT NULL, `paid_amount` REAL NOT NULL, `remaining_amount` REAL NOT NULL, `due_date` INTEGER NOT NULL, `signature_path` TEXT NOT NULL, `is_giveaway_entry` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS `sales` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `customer_id` INTEGER NOT NULL, `product_id` INTEGER NOT NULL, `customer_name` TEXT NOT NULL, `product_name` TEXT NOT NULL, `customer_source` TEXT NOT NULL, `type` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `total_price` REAL NOT NULL, `profit_amount` REAL NOT NULL, `currency` TEXT NOT NULL, `paid_amount` REAL NOT NULL, `remaining_amount` REAL NOT NULL, `due_date` INTEGER NOT NULL, `signature_path` TEXT NOT NULL, `is_giveaway_entry` INTEGER NOT NULL, `installment_count` INTEGER NOT NULL, `is_cancelled` INTEGER NOT NULL, `cancellation_reason` TEXT NOT NULL, `cancelled_at` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
             )
             addMissingColumns(
                 db, "sales",
@@ -143,6 +159,10 @@ abstract class KasaDatabase : RoomDatabase() {
                     "due_date" to "INTEGER NOT NULL DEFAULT 0",
                     "signature_path" to "TEXT NOT NULL DEFAULT ''",
                     "is_giveaway_entry" to "INTEGER NOT NULL DEFAULT 0",
+                    "installment_count" to "INTEGER NOT NULL DEFAULT 1",
+                    "is_cancelled" to "INTEGER NOT NULL DEFAULT 0",
+                    "cancellation_reason" to "TEXT NOT NULL DEFAULT ''",
+                    "cancelled_at" to "INTEGER NOT NULL DEFAULT 0",
                     "day_key" to "TEXT NOT NULL DEFAULT ''",
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0"
                 )
@@ -162,12 +182,16 @@ abstract class KasaDatabase : RoomDatabase() {
             )
 
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `expenses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `expense_date` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS `expenses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `expense_date` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `category` TEXT NOT NULL, `responsible_name` TEXT NOT NULL, `note` TEXT NOT NULL, `receipt_uri` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
             )
             addMissingColumns(
                 db, "expenses",
                 mapOf(
                     "day_key" to "TEXT NOT NULL DEFAULT ''",
+                    "category" to "TEXT NOT NULL DEFAULT 'Autre'",
+                    "responsible_name" to "TEXT NOT NULL DEFAULT ''",
+                    "note" to "TEXT NOT NULL DEFAULT ''",
+                    "receipt_uri" to "TEXT NOT NULL DEFAULT ''",
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0"
                 )
             )
@@ -208,14 +232,27 @@ abstract class KasaDatabase : RoomDatabase() {
             )
 
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `cash_reconciliations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `date_key` TEXT NOT NULL, `user_name` TEXT NOT NULL, `expected_usd` REAL NOT NULL, `actual_usd` REAL NOT NULL, `expected_cdf` REAL NOT NULL, `actual_cdf` REAL NOT NULL, `difference_usd` REAL NOT NULL, `difference_cdf` REAL NOT NULL, `status` TEXT NOT NULL, `note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS `cash_reconciliations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `date_key` TEXT NOT NULL, `user_name` TEXT NOT NULL, `expected_usd` REAL NOT NULL, `actual_usd` REAL NOT NULL, `expected_cdf` REAL NOT NULL, `actual_cdf` REAL NOT NULL, `difference_usd` REAL NOT NULL, `difference_cdf` REAL NOT NULL, `status` TEXT NOT NULL, `note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_locked` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
             )
             addMissingColumns(
                 db, "cash_reconciliations",
                 mapOf(
                     "note" to "TEXT NOT NULL DEFAULT ''",
+                    "is_locked" to "INTEGER NOT NULL DEFAULT 1",
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0"
                 )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `stock_movements` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `product_id` INTEGER NOT NULL, `product_name` TEXT NOT NULL, `delta` INTEGER NOT NULL, `quantity_before` INTEGER NOT NULL, `quantity_after` INTEGER NOT NULL, `reason` TEXT NOT NULL, `note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `installment_schedules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` INTEGER NOT NULL, `installment_number` INTEGER NOT NULL, `due_date` INTEGER NOT NULL, `amount_due` REAL NOT NULL, `amount_paid` REAL NOT NULL, `currency` TEXT NOT NULL, `status` TEXT NOT NULL, `paid_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `currency_exchanges` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `from_currency` TEXT NOT NULL, `from_amount` REAL NOT NULL, `rate` REAL NOT NULL, `to_currency` TEXT NOT NULL, `to_amount` REAL NOT NULL, `actor_name` TEXT NOT NULL, `note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
             )
         }
 

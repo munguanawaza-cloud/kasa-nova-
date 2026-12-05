@@ -8,11 +8,14 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_hamada_01";
-const BOB_UID = "bob_kolwezi_02";
+const SHOP_ID = "kasa_kolwezi_main";
+const OTHER_SHOP_ID = "other_shop_99";
+const OWNER_UID = "owner_hamada_01";
+const AGENT_UID = "agent_kolwezi_02";
+const OTHER_SHOP_OWNER_UID = "outsider_99";
 
 const [emulatorHost, emulatorPortStr] = (
-  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080"
 ).split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
@@ -40,201 +43,114 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated users cannot read or write synced KASA NOVA collections", async () => {
+test("Unauthenticated users cannot access any shop collection", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("customers").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("products").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sales").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("payments").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("cash_drops").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("chat_messages").get());
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("customers").get());
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("products").get());
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("sales").get());
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("cash_drops").get());
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("audit_logs").get());
 });
 
-test("Owner can sync V5 customers, products, sales, payments, expenses, cash_drops, and chat_messages; cross-user access denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = new Date(Date.now() - 4000);
+test("Owner and Agent isolation inside shops/{shopId} follows zero-trust RBAC rules", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, { shopId: SHOP_ID, role: "owner" }).firestore();
+  const agentDb = testEnv.authenticatedContext(AGENT_UID, { shopId: SHOP_ID, role: "agent" }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OTHER_SHOP_OWNER_UID, { shopId: OTHER_SHOP_ID, role: "owner" }).firestore();
+  const now = new Date(Date.now() - 2000);
 
+  // Owner can manage products; Agent cannot write products
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("customers").doc("cust_1").set({
-      userId: ALICE_UID,
+    ownerDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_1").set({
+      userId: OWNER_UID,
       localId: 1,
-      name: "Dépôt Mwamba",
-      phone: "+243992120772",
-      address: "Manika, Kolwezi",
-      gpsLat: -10.7235,
-      gpsLng: 25.4920,
-      source: "TikTok",
-      loyaltyPoints: 25,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("prod_1").set({
-      userId: ALICE_UID,
-      localId: 1,
-      name: "Mixeur Professionnel 2L",
+      name: "Mixeur 2L",
       category: "Cuisine",
-      costUsd: 24.0,
-      costCdf: 68000,
-      priceUsd: 38.0,
-      priceCdf: 108000,
-      stockQuantity: 14,
-      videoUrl: "",
+      costUsd: 25,
+      costCdf: 70000,
+      priceUsd: 40,
+      priceCdf: 112000,
+      stockQuantity: 10,
       createdAt: now,
       updatedAt: now,
     })
   );
-
-  // Reject disallowed category
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("prod_bad").set({
-      userId: ALICE_UID,
-      localId: 2,
-      name: "Invalid Category Item",
-      category: "Other",
-      costUsd: 10,
-      costCdf: 28000,
-      priceUsd: 15,
-      priceCdf: 42000,
-      stockQuantity: 5,
-      videoUrl: "",
-      createdAt: now,
-      updatedAt: now,
+    agentDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_2").set({
+      userId: AGENT_UID,
+      name: "Hacked Product",
     })
   );
 
+  // Agent can create own sale and update paidAmount/remainingAmount only; cannot delete or forge userId
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("sales").doc("sale_1").set({
-      userId: ALICE_UID,
+    agentDb.collection("shops").doc(SHOP_ID).collection("sales").doc("sale_agent_1").set({
+      userId: AGENT_UID,
       localId: 1,
+      amount: 80.0,
+      currency: "USD",
       customerId: 1,
       productId: 1,
-      customerName: "Dépôt Mwamba",
-      productName: "Ciment Gris 50kg",
-      customerSource: "TikTok",
+      customerName: "Depot Mwamba",
+      productName: "Mixeur 2L",
       type: "INSTALLMENT",
-      quantity: 10,
-      totalPrice: 120.0,
-      profitAmount: 35.0,
-      currency: "USD",
-      paidAmount: 40.0,
-      remainingAmount: 80.0,
-      dueDate: 1800000000000,
-      signaturePath: "/data/user/0/com.aistudio.kasanova/files/signatures/sig_1.png",
-      isGiveawayEntry: true,
-      dayKey: "2026-11-26",
+      quantity: 2,
+      totalPrice: 80.0,
+      profitAmount: 30.0,
+      paidAmount: 20.0,
+      remainingAmount: 60.0,
+      dayKey: "2026-12-04",
       createdAt: now,
       updatedAt: now,
     })
   );
-
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("sales").doc("sale_1").update({
-      paidAmount: 80.0,
-      remainingAmount: 40.0,
-      updatedAt: new Date(Date.now() - 1000),
+    agentDb.collection("shops").doc(SHOP_ID).collection("sales").doc("sale_agent_1").update({
+      paidAmount: 50.0,
+      remainingAmount: 30.0,
+      updatedAt: new Date(),
     })
   );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payments").doc("pay_1").set({
-      userId: ALICE_UID,
-      localId: 1,
-      saleId: 1,
-      customerName: "Dépôt Mwamba",
-      amount: 38.0,
-      discountApplied: 2.0,
-      currency: "USD",
-      dayKey: "2026-11-26",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_1").set({
-      userId: ALICE_UID,
-      localId: 1,
-      title: "Carburant Kolwezi",
-      amount: 10.0,
-      currency: "USD",
-      dayKey: "2026-11-26",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Cash Vault Drop: Agent creates PENDING, Owner confirms COMPLETED
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_1").set({
-      userId: ALICE_UID,
-      amount: 150.0,
-      currency: "USD",
-      otp: "4821",
-      status: "PENDING",
-      agentName: "Agent Kolwezi",
-      note: "Dépôt fin de tournée",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  const confirmTime = new Date(Date.now() - 1000);
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_1").update({
-      status: "COMPLETED",
-      confirmedAt: confirmTime,
-      updatedAt: confirmTime,
-    })
-  );
-
-  // Cannot re-open completed drop
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_1").update({
-      status: "PENDING",
-      confirmedAt: confirmTime,
-      updatedAt: new Date(Date.now() - 500),
+    agentDb.collection("shops").doc(SHOP_ID).collection("sales").doc("sale_agent_1").update({
+      totalPrice: 10.0,
+      updatedAt: new Date(),
     })
   );
+  await assertFails(agentDb.collection("shops").doc(SHOP_ID).collection("sales").doc("sale_agent_1").delete());
 
-  // Real-time chat messages
+  // Chat role spoofing blocked: agent cannot send senderRole = OWNER
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_spoof").set({
+      senderId: AGENT_UID,
+      senderRole: "OWNER",
+      senderName: "Fake Owner",
+      text: "Bypass",
+      createdAt: now,
+    })
+  );
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("chat_messages").doc("msg_1").set({
-      userId: ALICE_UID,
+    agentDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_valid").set({
+      senderId: AGENT_UID,
       senderRole: "AGENT",
       senderName: "Agent Kolwezi",
-      text: "Client Musompo prêt pour encaissement.",
+      text: "Client ok",
       createdAt: now,
-      updatedAt: now,
     })
   );
 
-  // Reject cross-user reads/writes
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cash_drops").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("chat_messages").get());
+  // Client writes to cash_drops and cash_drop_secrets are always denied
   await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("sales").doc("sale_1").update({
-      remainingAmount: 0,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Reject invalid source or invalid OTP
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_bad").set({
-      userId: ALICE_UID,
-      amount: 50.0,
+    ownerDb.collection("shops").doc(SHOP_ID).collection("cash_drops").doc("drop_1").set({
+      amount: 100,
       currency: "USD",
-      otp: "12AB",
-      status: "PENDING",
-      agentName: "Agent",
-      note: "",
-      createdAt: now,
-      updatedAt: now,
+      status: "confirmed",
     })
   );
+  await assertFails(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("cash_drop_secrets").doc("drop_1").get()
+  );
+
+  // Cross-shop access strictly denied
+  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("sales").get());
+  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("customers").get());
 });

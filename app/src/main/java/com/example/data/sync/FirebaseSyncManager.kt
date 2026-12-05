@@ -3,15 +3,31 @@ package com.example.data.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.core.AppErrorLogger
 import com.example.core.CrashReporter
 import com.example.data.OperationType
 import com.example.data.firebase.KasaFirebaseService
 import com.example.data.handleFirestoreError
+import com.example.data.local.CashReconciliationEntity
+import com.example.data.local.ChatEntity
+import com.example.data.local.CurrencyCode
+import com.example.data.local.CurrencyExchangeEntity
+import com.example.data.local.CustomerEntity
+import com.example.data.local.CustomerSource
+import com.example.data.local.CustomerStatus
+import com.example.data.local.ExpenseCategory
+import com.example.data.local.ExpenseEntity
 import com.example.data.local.KasaDatabase
+import com.example.data.local.PaymentEntity
 import com.example.data.local.ProductCategory
+import com.example.data.local.ProductEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.SaleType
+import com.example.data.local.WorkShiftEntity
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -34,10 +50,19 @@ data class SyncReport(
     val syncedProducts: Int,
     val syncedSales: Int,
     val syncedPayments: Int,
-    val syncedExpenses: Int
+    val syncedExpenses: Int,
+    val syncedChatMessages: Int = 0,
+    val syncedWorkShifts: Int = 0,
+    val syncedReconciliations: Int = 0,
+    val syncedCurrencyExchanges: Int = 0,
+    val syncedStockMovements: Int = 0,
+    val pulledRemoteRecords: Int = 0,
+    val syncedAtMillis: Long = System.currentTimeMillis()
 ) {
     val totalSynced: Int
-        get() = syncedCustomers + syncedProducts + syncedSales + syncedPayments + syncedExpenses
+        get() = syncedCustomers + syncedProducts + syncedSales + syncedPayments + syncedExpenses +
+            syncedChatMessages + syncedWorkShifts + syncedReconciliations +
+            syncedCurrencyExchanges + syncedStockMovements + pulledRemoteRecords
 }
 
 /**
@@ -324,13 +349,19 @@ class FirebaseSyncManager(
         try {
             val cleanText = text.trim()
             require(cleanText.isNotEmpty()) { "Message vide" }
+            val claims = KasaFirebaseService.resolveShopClaims(context, forceRefresh = false)
+            val resolvedRole = when (claims?.role) {
+                "owner" -> "OWNER"
+                "agent" -> "AGENT"
+                else -> if (senderRole == "OWNER") "OWNER" else "AGENT"
+            }
             db.collection("shops").document(shopId)
                 .collection("chat_messages").document(msgId)
                 .set(
                     mapOf(
                         "senderId" to user.uid,
-                        "senderRole" to if (senderRole == "OWNER") "OWNER" else "AGENT",
-                        "senderName" to senderName.trim().ifBlank { senderRole }.take(80),
+                        "senderRole" to resolvedRole,
+                        "senderName" to senderName.trim().ifBlank { resolvedRole }.take(80),
                         "text" to cleanText.take(1000),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -362,6 +393,8 @@ class FirebaseSyncManager(
         var currentPath = "shops/$shopId"
         try {
             val shopDoc = db.collection("shops").document(shopId)
+            val claims = KasaFirebaseService.resolveShopClaims(context, forceRefresh = false)
+            val isOwner = claims?.role == "owner"
 
             val unsyncedCustomers = localDb.customerDao().getUnsynced()
             for (c in unsyncedCustomers) {
@@ -374,9 +407,12 @@ class FirebaseSyncManager(
                             "name" to c.name.take(120),
                             "phone" to c.phone.take(40),
                             "address" to c.address.take(200),
+                            "zone" to c.zone.take(80),
+                            "notes" to c.notes.take(400),
                             "gpsLat" to c.gpsLat,
                             "gpsLng" to c.gpsLng,
                             "source" to c.source.take(50),
+                            "status" to c.status.take(30),
                             "loyaltyPoints" to c.loyaltyPoints,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -389,9 +425,12 @@ class FirebaseSyncManager(
                             "name" to c.name.take(120),
                             "phone" to c.phone.take(40),
                             "address" to c.address.take(200),
+                            "zone" to c.zone.take(80),
+                            "notes" to c.notes.take(400),
                             "gpsLat" to c.gpsLat,
                             "gpsLng" to c.gpsLng,
                             "source" to c.source.take(50),
+                            "status" to c.status.take(30),
                             "loyaltyPoints" to c.loyaltyPoints,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -403,47 +442,59 @@ class FirebaseSyncManager(
                 localDb.customerDao().markSynced(unsyncedCustomers.map { it.id })
             }
 
+            var syncedProductsCount = 0
             val unsyncedProducts = localDb.productDao().getUnsynced()
-            for (p in unsyncedProducts) {
-                val safeCategory = if (p.category in ProductCategory.ALL) p.category else ProductCategory.CUISINE
-                val docRef = shopDoc.collection("products").document("prod_${p.id}")
-                currentPath = docRef.path
-                val exists = docRef.get().await().exists()
-                if (exists) {
-                    docRef.update(
-                        mapOf(
-                            "name" to p.name.take(120),
-                            "category" to safeCategory,
-                            "costUsd" to p.costUsd,
-                            "costCdf" to p.costCdf,
-                            "priceUsd" to p.priceUsd,
-                            "priceCdf" to p.priceCdf,
-                            "stockQuantity" to p.stockQuantity,
-                            "videoUrl" to p.videoUrl.take(500),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                } else {
-                    docRef.set(
-                        mapOf(
-                            "userId" to user.uid,
-                            "localId" to p.id,
-                            "name" to p.name.take(120),
-                            "category" to safeCategory,
-                            "costUsd" to p.costUsd,
-                            "costCdf" to p.costCdf,
-                            "priceUsd" to p.priceUsd,
-                            "priceCdf" to p.priceCdf,
-                            "stockQuantity" to p.stockQuantity,
-                            "videoUrl" to p.videoUrl.take(500),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+            if (isOwner) {
+                for (p in unsyncedProducts) {
+                    val safeCategory = if (p.category in ProductCategory.ALL) p.category else ProductCategory.CUISINE
+                    val docRef = shopDoc.collection("products").document("prod_${p.id}")
+                    currentPath = docRef.path
+                    val exists = docRef.get().await().exists()
+                    if (exists) {
+                        docRef.update(
+                            mapOf(
+                                "name" to p.name.take(120),
+                                "sku" to p.sku.take(60),
+                                "category" to safeCategory,
+                                "costUsd" to p.costUsd,
+                                "costCdf" to p.costCdf,
+                                "priceUsd" to p.priceUsd,
+                                "priceCdf" to p.priceCdf,
+                                "installmentPriceUsd" to p.installmentPriceUsd,
+                                "installmentPriceCdf" to p.installmentPriceCdf,
+                                "minStockThreshold" to p.minStockThreshold,
+                                "stockQuantity" to p.stockQuantity,
+                                "videoUrl" to p.videoUrl.take(500),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    } else {
+                        docRef.set(
+                            mapOf(
+                                "userId" to user.uid,
+                                "localId" to p.id,
+                                "name" to p.name.take(120),
+                                "sku" to p.sku.take(60),
+                                "category" to safeCategory,
+                                "costUsd" to p.costUsd,
+                                "costCdf" to p.costCdf,
+                                "priceUsd" to p.priceUsd,
+                                "priceCdf" to p.priceCdf,
+                                "installmentPriceUsd" to p.installmentPriceUsd,
+                                "installmentPriceCdf" to p.installmentPriceCdf,
+                                "minStockThreshold" to p.minStockThreshold,
+                                "stockQuantity" to p.stockQuantity,
+                                "videoUrl" to p.videoUrl.take(500),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    syncedProductsCount++
                 }
-            }
-            if (unsyncedProducts.isNotEmpty()) {
-                localDb.productDao().markSynced(unsyncedProducts.map { it.id })
+                if (unsyncedProducts.isNotEmpty()) {
+                    localDb.productDao().markSynced(unsyncedProducts.map { it.id })
+                }
             }
 
             val unsyncedSales = localDb.saleDao().getUnsynced()
@@ -452,13 +503,17 @@ class FirebaseSyncManager(
                 currentPath = docRef.path
                 val exists = docRef.get().await().exists()
                 if (exists) {
-                    docRef.update(
-                        mapOf(
-                            "paidAmount" to s.paidAmount,
-                            "remainingAmount" to s.remainingAmount,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                    val updatePayload = mutableMapOf<String, Any>(
+                        "paidAmount" to s.paidAmount,
+                        "remainingAmount" to s.remainingAmount,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (isOwner) {
+                        updatePayload["isCancelled"] = s.isCancelled
+                        updatePayload["cancellationReason"] = s.cancellationReason.take(300)
+                        updatePayload["cancelledAt"] = s.cancelledAt
+                    }
+                    docRef.update(updatePayload).await()
                 } else {
                     docRef.set(
                         mapOf(
@@ -480,6 +535,10 @@ class FirebaseSyncManager(
                             "dueDate" to s.dueDate,
                             "signaturePath" to s.signaturePath.take(300),
                             "isGiveawayEntry" to s.isGiveawayEntry,
+                            "installmentCount" to s.installmentCount,
+                            "isCancelled" to s.isCancelled,
+                            "cancellationReason" to s.cancellationReason.take(300),
+                            "cancelledAt" to s.cancelledAt,
                             "dayKey" to s.dayKey,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -528,6 +587,10 @@ class FirebaseSyncManager(
                             "title" to exp.title.take(200),
                             "amount" to exp.amount,
                             "currency" to if (exp.currency in listOf("USD", "CDF")) exp.currency else "USD",
+                            "category" to exp.category.take(50),
+                            "responsibleName" to exp.responsibleName.take(100),
+                            "note" to exp.note.take(300),
+                            "receiptUri" to exp.receiptUri.take(300),
                             "dayKey" to exp.dayKey,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -539,12 +602,148 @@ class FirebaseSyncManager(
                 localDb.expenseDao().markSynced(unsyncedExpenses.map { it.id })
             }
 
+            val expectedRole = if (isOwner) "OWNER" else "AGENT"
+            val unsyncedChats = localDb.chatDao().getUnsynced()
+            for (msg in unsyncedChats) {
+                val docRef = shopDoc.collection("chat_messages").document("chat_${msg.id}")
+                currentPath = docRef.path
+                if (!docRef.get().await().exists()) {
+                    docRef.set(
+                        mapOf(
+                            "senderId" to user.uid,
+                            "senderRole" to expectedRole,
+                            "senderName" to msg.senderName.take(80),
+                            "text" to msg.text.take(1000),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            if (unsyncedChats.isNotEmpty()) {
+                localDb.chatDao().markSynced(unsyncedChats.map { it.id })
+            }
+
+            val unsyncedShifts = localDb.workShiftDao().getUnsynced()
+            for (shift in unsyncedShifts) {
+                val docRef = shopDoc.collection("work_shifts").document("shift_${shift.id}")
+                currentPath = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to user.uid,
+                        "localId" to shift.id,
+                        "dateKey" to shift.dateKey,
+                        "userName" to shift.userName.take(100),
+                        "role" to shift.role.take(40),
+                        "zone" to shift.zone.take(80),
+                        "checkInMillis" to shift.checkInMillis,
+                        "checkOutMillis" to (shift.checkOutMillis ?: 0L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            if (unsyncedShifts.isNotEmpty()) {
+                localDb.workShiftDao().markSynced(unsyncedShifts.map { it.id })
+            }
+
+            val unsyncedRecons = localDb.cashReconciliationDao().getUnsynced()
+            for (rec in unsyncedRecons) {
+                val docRef = shopDoc.collection("cash_reconciliations").document("recon_${rec.id}")
+                currentPath = docRef.path
+                if (!docRef.get().await().exists()) {
+                    docRef.set(
+                        mapOf(
+                            "userId" to user.uid,
+                            "localId" to rec.id,
+                            "dateKey" to rec.dateKey,
+                            "userName" to rec.userName.take(100),
+                            "expectedUsd" to rec.expectedUsd,
+                            "actualUsd" to rec.actualUsd,
+                            "expectedCdf" to rec.expectedCdf,
+                            "actualCdf" to rec.actualCdf,
+                            "differenceUsd" to rec.differenceUsd,
+                            "differenceCdf" to rec.differenceCdf,
+                            "status" to rec.status,
+                            "note" to rec.note.take(300),
+                            "isLocked" to rec.isLocked,
+                            "createdAtMillis" to rec.createdAt,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            if (unsyncedRecons.isNotEmpty()) {
+                localDb.cashReconciliationDao().markSynced(unsyncedRecons.map { it.id })
+            }
+
+            val unsyncedExchanges = localDb.currencyExchangeDao().getUnsynced()
+            for (fx in unsyncedExchanges) {
+                val docRef = shopDoc.collection("currency_exchanges").document("fx_${fx.id}")
+                currentPath = docRef.path
+                if (!docRef.get().await().exists()) {
+                    docRef.set(
+                        mapOf(
+                            "userId" to user.uid,
+                            "localId" to fx.id,
+                            "fromCurrency" to fx.fromCurrency,
+                            "fromAmount" to fx.fromAmount,
+                            "rate" to fx.rate,
+                            "toCurrency" to fx.toCurrency,
+                            "toAmount" to fx.toAmount,
+                            "actorName" to fx.actorName.take(100),
+                            "note" to fx.note.take(300),
+                            "dayKey" to fx.dayKey,
+                            "createdAtMillis" to fx.createdAt,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            if (unsyncedExchanges.isNotEmpty()) {
+                localDb.currencyExchangeDao().markSynced(unsyncedExchanges.map { it.id })
+            }
+
+            val unsyncedMovements = localDb.stockMovementDao().getUnsynced()
+            for (mv in unsyncedMovements) {
+                val docRef = shopDoc.collection("stock_movements").document("sm_${mv.id}")
+                currentPath = docRef.path
+                if (!docRef.get().await().exists()) {
+                    docRef.set(
+                        mapOf(
+                            "userId" to user.uid,
+                            "localId" to mv.id,
+                            "productId" to mv.productId,
+                            "productName" to mv.productName.take(120),
+                            "delta" to mv.delta,
+                            "quantityBefore" to mv.quantityBefore,
+                            "quantityAfter" to mv.quantityAfter,
+                            "reason" to mv.reason,
+                            "note" to mv.note.take(300),
+                            "createdAtMillis" to mv.createdAt,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            if (unsyncedMovements.isNotEmpty()) {
+                localDb.stockMovementDao().markSynced(unsyncedMovements.map { it.id })
+            }
+
+            val pulledCount = pullRemoteUpdates(shopDoc)
+
             val report = SyncReport(
                 syncedCustomers = unsyncedCustomers.size,
-                syncedProducts = unsyncedProducts.size,
+                syncedProducts = syncedProductsCount,
                 syncedSales = unsyncedSales.size,
                 syncedPayments = unsyncedPayments.size,
-                syncedExpenses = unsyncedExpenses.size
+                syncedExpenses = unsyncedExpenses.size,
+                syncedChatMessages = unsyncedChats.size,
+                syncedWorkShifts = unsyncedShifts.size,
+                syncedReconciliations = unsyncedRecons.size,
+                syncedCurrencyExchanges = unsyncedExchanges.size,
+                syncedStockMovements = unsyncedMovements.size,
+                pulledRemoteRecords = pulledCount,
+                syncedAtMillis = System.currentTimeMillis()
             )
             KasaFirebaseService.trackCloudSync(
                 context = context,
@@ -556,6 +755,7 @@ class FirebaseSyncManager(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, currentPath)
+            AppErrorLogger.logNonFatal(TAG, "Cloud sync error at $currentPath", e)
             KasaFirebaseService.trackCloudSync(
                 context = context,
                 success = false,
@@ -564,5 +764,94 @@ class FirebaseSyncManager(
             )
             Result.failure(e)
         }
+    }
+
+    private suspend fun pullRemoteUpdates(shopDoc: DocumentReference): Int {
+        var pulled = 0
+        runCatching {
+            val remoteCustomers = shopDoc.collection("customers").get().await()
+            val localCustomers = localDb.customerDao().getAllNow()
+            val byId = localCustomers.associateBy { it.id }
+            for (doc in remoteCustomers.documents) {
+                val localId = (doc.get("localId") as? Number)?.toLong() ?: 0L
+                val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: continue
+                val existing = if (localId > 0L) byId[localId] else localCustomers.firstOrNull {
+                    it.name.equals(name, ignoreCase = true) && it.phone == (doc.getString("phone") ?: "")
+                }
+                if (existing == null) {
+                    localDb.customerDao().insert(
+                        CustomerEntity(
+                            name = name,
+                            phone = doc.getString("phone") ?: "",
+                            address = doc.getString("address") ?: "Kolwezi",
+                            zone = doc.getString("zone") ?: "",
+                            notes = doc.getString("notes") ?: "",
+                            gpsLat = (doc.get("gpsLat") as? Number)?.toDouble() ?: -10.7167,
+                            gpsLng = (doc.get("gpsLng") as? Number)?.toDouble() ?: 25.4667,
+                            source = doc.getString("source") ?: CustomerSource.WHATSAPP,
+                            status = doc.getString("status") ?: CustomerStatus.ACTIVE,
+                            loyaltyPoints = (doc.get("loyaltyPoints") as? Number)?.toInt() ?: 0,
+                            isSynced = true,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    pulled++
+                }
+            }
+        }
+        runCatching {
+            val remoteProducts = shopDoc.collection("products").get().await()
+            val localProducts = localDb.productDao().getAllNow()
+            val byId = localProducts.associateBy { it.id }
+            for (doc in remoteProducts.documents) {
+                val localId = (doc.get("localId") as? Number)?.toLong() ?: 0L
+                val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: continue
+                val existing = if (localId > 0L) byId[localId] else localProducts.firstOrNull {
+                    it.name.equals(name, ignoreCase = true)
+                }
+                if (existing == null) {
+                    localDb.productDao().insert(
+                        ProductEntity(
+                            name = name,
+                            sku = doc.getString("sku") ?: "",
+                            category = doc.getString("category") ?: ProductCategory.CUISINE,
+                            costUsd = (doc.get("costUsd") as? Number)?.toDouble() ?: 0.0,
+                            costCdf = (doc.get("costCdf") as? Number)?.toDouble() ?: 0.0,
+                            priceUsd = (doc.get("priceUsd") as? Number)?.toDouble() ?: 0.0,
+                            priceCdf = (doc.get("priceCdf") as? Number)?.toDouble() ?: 0.0,
+                            installmentPriceUsd = (doc.get("installmentPriceUsd") as? Number)?.toDouble() ?: 0.0,
+                            installmentPriceCdf = (doc.get("installmentPriceCdf") as? Number)?.toDouble() ?: 0.0,
+                            minStockThreshold = (doc.get("minStockThreshold") as? Number)?.toInt() ?: 5,
+                            stockQuantity = (doc.get("stockQuantity") as? Number)?.toInt() ?: 0,
+                            videoUrl = doc.getString("videoUrl") ?: "",
+                            isSynced = true,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    pulled++
+                }
+            }
+        }
+        runCatching {
+            val remoteChats = shopDoc.collection("chat_messages").get().await()
+            for (doc in remoteChats.documents) {
+                if (localDb.chatDao().findByRemoteId(doc.id) == null) {
+                    val text = doc.getString("text")?.takeIf { it.isNotBlank() } ?: continue
+                    val createdAt = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis()
+                    localDb.chatDao().insert(
+                        ChatEntity(
+                            remoteId = doc.id,
+                            senderRole = doc.getString("senderRole") ?: "AGENT",
+                            senderName = doc.getString("senderName") ?: "Agent",
+                            text = text,
+                            createdAt = createdAt,
+                            isSynced = true
+                        )
+                    )
+                    pulled++
+                }
+            }
+        }
+        return pulled
     }
 }

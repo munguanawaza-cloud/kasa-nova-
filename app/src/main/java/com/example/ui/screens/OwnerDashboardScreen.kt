@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,20 +24,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
@@ -44,6 +56,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -65,16 +82,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import com.example.R
-import com.example.utils.KasaSqliteDbTarget
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerSource
+import com.example.data.local.ExpenseCategory
 import com.example.data.sync.CashDropRecord
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
@@ -84,13 +104,15 @@ import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.TextPrimaryDark
 import com.example.ui.theme.UsdEmerald
+import com.example.utils.BiometricHelper
+import com.example.utils.KasaSqliteDbTarget
 
 @Composable
 fun OwnerDashboardScreen(
     state: KasaUiState,
     onSyncNow: () -> Unit,
     onSeedSampleData: () -> Unit,
-    onAddExpense: (String, Double, String) -> Unit,
+    onAddExpense: (String, Double, String, String, String, String, String) -> Unit,
     onConfirmCashDropOtp: (CashDropRecord, String) -> Unit,
     onNavigateInventory: () -> Unit,
     onNavigateCrm: () -> Unit,
@@ -103,14 +125,25 @@ fun OwnerDashboardScreen(
     onNavigateLeadFinder: () -> Unit = {},
     onNavigateAuth: () -> Unit = {},
     onNavigateScanReport: () -> Unit = {},
-    onToggleWorkShift: () -> Unit = {}
+    onToggleWorkShift: () -> Unit = {},
+    onRecordExchange: (String, Double, Double, String) -> Unit = { _, _, _, _ -> },
+    onRefreshErrorLogs: () -> Unit = {},
+    onClearErrorLogs: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
+
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showSqliteExportDialog by remember { mutableStateOf(false) }
+    var showReportsDialog by remember { mutableStateOf(false) }
+    var showFxDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
     val otpInputs = remember { mutableStateMapOf<String, String>() }
-    val pendingDrops = state.cashDrops.filter { it.status == "PENDING" }
+    val pendingDrops = state.cashDrops.filter { it.status.equals("pending", ignoreCase = true) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -249,6 +282,70 @@ fun OwnerDashboardScreen(
                     accentColor = UsdEmerald,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // Financial Management Accounting Summary Card (USD & CDF strictly separated)
+        item {
+            val fs = state.financialSummary
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SovereignGold.copy(alpha = 0.4f)),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.testTag("financial_accounting_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.AccountBalance, contentDescription = null, tint = SovereignGold, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = strings.financialSummaryTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SovereignGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("USD ($)", style = MaterialTheme.typography.labelSmall, color = UsdEmerald, fontWeight = FontWeight.Bold)
+                            Text("CA: ${formatUsd(fs.grossSalesUsd)} | Enc: ${formatUsd(fs.collectionsUsd)}", style = MaterialTheme.typography.labelSmall)
+                            Text("COGS: ${formatUsd(fs.cogsUsd)} | Marge: ${formatUsd(fs.grossProfitUsd)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Dépenses: ${formatUsd(fs.totalExpensesUsd)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Net: ${formatUsd(fs.netProfitUsd)} | Caisse: ${formatUsd(fs.expectedCashUsd)}", style = MaterialTheme.typography.labelSmall, color = SovereignGold, fontWeight = FontWeight.Bold)
+                            Text("Stock Coût: ${formatUsd(fs.stockCostValueUsd)} → ${formatUsd(fs.stockRetailValueUsd)}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("CDF (FC)", style = MaterialTheme.typography.labelSmall, color = CdfCobalt, fontWeight = FontWeight.Bold)
+                            Text("CA: ${formatCdf(fs.grossSalesCdf)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Enc: ${formatCdf(fs.collectionsCdf)}", style = MaterialTheme.typography.labelSmall)
+                            Text("COGS: ${formatCdf(fs.cogsCdf)} | Net: ${formatCdf(fs.netProfitCdf)}", style = MaterialTheme.typography.labelSmall, color = SovereignGold, fontWeight = FontWeight.Bold)
+                            Text("Caisse: ${formatCdf(fs.expectedCashCdf)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Stock Coût: ${formatCdf(fs.stockCostValueCdf)}", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
             }
         }
 
@@ -511,23 +608,68 @@ fun OwnerDashboardScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { showSqliteExportDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("export_sqlite_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Storage,
-                        contentDescription = "Export SQLite DB",
-                        tint = SovereignGold,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isArabic) "تصدير قاعدة البيانات (SQLite .db)" else "Exporter Base SQLite (.db)",
-                        color = SovereignGold
-                    )
+                    OutlinedButton(
+                        onClick = { showReportsDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_reports_center_button")
+                    ) {
+                        Icon(Icons.Filled.Assessment, contentDescription = strings.reportsCenterTitle, tint = SovereignGold, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isArabic) "التقارير (9)" else "Rapports (9)", color = SovereignGold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showFxDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_fx_exchange_button")
+                    ) {
+                        Icon(Icons.Filled.CurrencyExchange, contentDescription = strings.fxExchangeTitle, tint = UsdEmerald, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isArabic) "صرف العملة" else "Change FX", color = UsdEmerald, maxLines = 1)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showSqliteExportDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_sqlite_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Storage,
+                            contentDescription = "Export SQLite DB",
+                            tint = SovereignGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isArabic) "SQLite .db" else "SQLite (.db)",
+                            color = SovereignGold,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onRefreshErrorLogs()
+                            showDiagnosticsDialog = true
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_diagnostics_button")
+                    ) {
+                        Icon(Icons.Filled.BugReport, contentDescription = strings.diagnosticsTitle, tint = CdfCobalt, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isArabic) "التشخيص" else "Logs / Sync", color = CdfCobalt, maxLines = 1)
+                    }
                 }
                 if (state.products.isEmpty() && state.customers.isEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -721,18 +863,44 @@ fun OwnerDashboardScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     OutlinedTextField(
                                         value = enteredOtp,
-                                        onValueChange = { if (it.length <= 4) otpInputs[drop.id] = it },
+                                        onValueChange = { if (it.length <= 6) otpInputs[drop.id] = it },
                                         label = { Text(strings.enterOtpPlaceholder) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        enabled = !isAgentLocked,
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("dashboard_otp_input_${drop.id}")
                                     )
+                                    if (isAgentLocked) {
+                                        Text(
+                                            text = strings.ownerOnlyActionNotice,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OverdueCrimson
+                                        )
+                                    }
                                 }
                                 Button(
-                                    onClick = { onConfirmCashDropOtp(drop, enteredOtp) },
+                                    onClick = {
+                                        if (enteredOtp.length < 6) {
+                                            Toast.makeText(context, strings.enterOtpPlaceholder, Toast.LENGTH_SHORT).show()
+                                        } else if (activity != null) {
+                                            BiometricHelper.authenticate(
+                                                activity = activity,
+                                                title = strings.confirmOtpButton,
+                                                subtitle = "Vérification Propriétaire pour dépôt coffre",
+                                                onSuccess = { onConfirmCashDropOtp(drop, enteredOtp) },
+                                                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                                            )
+                                        } else {
+                                            onConfirmCashDropOtp(drop, enteredOtp)
+                                        }
+                                    },
+                                    enabled = !isAgentLocked,
                                     modifier = Modifier.testTag("dashboard_otp_confirm_${drop.id}")
                                 ) {
+                                    Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(strings.confirmOtpButton)
                                 }
                             }
@@ -802,9 +970,11 @@ fun OwnerDashboardScreen(
 
     if (showExpenseDialog) {
         AddExpenseDialog(
+            isArabic = isArabic,
+            defaultResponsible = state.userClaims?.email?.substringBefore("@").orEmpty(),
             onDismiss = { showExpenseDialog = false },
-            onSave = { title, amount, currency ->
-                onAddExpense(title, amount, currency)
+            onSave = { title, amount, currency, category, responsible, note, receiptUri ->
+                onAddExpense(title, amount, currency, category, responsible, note, receiptUri)
                 showExpenseDialog = false
             }
         )
@@ -815,6 +985,37 @@ fun OwnerDashboardScreen(
             initialTarget = KasaSqliteDbTarget.MAIN_OFFLINE,
             isArabic = isArabic,
             onDismiss = { showSqliteExportDialog = false }
+        )
+    }
+
+    if (showReportsDialog) {
+        ReportsCenterDialog(
+            state = state,
+            isArabic = isArabic,
+            onDismiss = { showReportsDialog = false },
+            onMessage = onShowMessage
+        )
+    }
+
+    if (showFxDialog) {
+        CurrencyExchangeDialog(
+            state = state,
+            isArabic = isArabic,
+            onDismiss = { showFxDialog = false },
+            onSubmit = { fromCurr, amt, rate, note ->
+                onRecordExchange(fromCurr, amt, rate, note)
+                showFxDialog = false
+            }
+        )
+    }
+
+    if (showDiagnosticsDialog) {
+        DiagnosticsLogsDialog(
+            state = state,
+            isArabic = isArabic,
+            onRefreshLogs = onRefreshErrorLogs,
+            onClearLogs = onClearErrorLogs,
+            onDismiss = { showDiagnosticsDialog = false }
         )
     }
 }
@@ -891,32 +1092,80 @@ private fun DashboardModuleTile(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddExpenseDialog(
+    isArabic: Boolean,
+    defaultResponsible: String,
     onDismiss: () -> Unit,
-    onSave: (String, Double, String) -> Unit
+    onSave: (String, Double, String, String, String, String, String) -> Unit
 ) {
     val strings = LocalKasaStrings.current
     var title by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf(CurrencyCode.USD) }
+    var category by remember { mutableStateOf(ExpenseCategory.FUEL) }
+    var categoryExpanded by remember { mutableStateOf(false) }
+    var responsible by remember { mutableStateOf(defaultResponsible) }
+    var note by remember { mutableStateOf("") }
+    var receiptUri by remember { mutableStateOf("") }
+
+    val receiptPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            receiptUri = uri.toString()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.addExpense) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExposedDropdownMenuBox(
+                    expanded = categoryExpanded,
+                    onExpandedChange = { categoryExpanded = !categoryExpanded },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(if (isArabic) "الفئة" else "Catégorie") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                            .testTag("expense_category_dropdown")
+                    )
+                    ExposedDropdownMenu(
+                        expanded = categoryExpanded,
+                        onDismissRequest = { categoryExpanded = false }
+                    ) {
+                        ExpenseCategory.ALL.forEach { cat ->
+                            DropdownMenuItem(
+                                text = { Text(cat) },
+                                onClick = {
+                                    category = cat
+                                    categoryExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Description") },
+                    label = { Text(if (isArabic) "الوصف" else "Description") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
-                    label = { Text("Montant") },
+                    label = { Text(if (isArabic) "المبلغ" else "Montant") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -931,14 +1180,48 @@ private fun AddExpenseDialog(
                         }
                     }
                 }
+                OutlinedTextField(
+                    value = responsible,
+                    onValueChange = { responsible = it },
+                    label = { Text(if (isArabic) "المسؤول" else "Responsable") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(if (isArabic) "ملاحظة (اختياري)" else "Note (Optionnel)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        receiptPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_receipt_picker_button")
+                ) {
+                    Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (receiptUri.isBlank()) {
+                            if (isArabic) "إرفاق صورة الإيصال (اختياري)" else "Joindre Photo Reçu (Photo Picker)"
+                        } else {
+                            if (isArabic) "تم إرفاق صورة الإيصال ✓" else "Photo reçu jointe ✓"
+                        }
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val amt = amountText.toDoubleOrNull() ?: 0.0
+                    val amt = amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
                     if (title.isNotBlank() && amt > 0.0) {
-                        onSave(title, amt, currency)
+                        onSave(title, amt, currency, category, responsible, note, receiptUri)
                     }
                 }
             ) {

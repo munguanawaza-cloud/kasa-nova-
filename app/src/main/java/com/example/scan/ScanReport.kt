@@ -90,14 +90,20 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.UnknownHostException
 import java.util.Locale
@@ -118,10 +124,15 @@ data class ScanLine(
 
 data class Confirmed(val productId: Long, val qty: Double, val price: Double)
 
+data class ScanExtractionResult(
+    val invoiceDate: String = "",
+    val lines: List<ScanLine>
+)
+
 sealed interface ScanUi {
     object Idle : ScanUi
     object Loading : ScanUi
-    data class Review(val lines: List<ScanLine>) : ScanUi
+    data class Review(val lines: List<ScanLine>, val invoiceDate: String = "") : ScanUi
     data class Err(val msg: String) : ScanUi
 }
 
@@ -129,10 +140,12 @@ sealed interface ScanUi {
 object Scanner {
     // نفس اسم الموديل والـ backend الموجودين في KasaAiManager (AiAssistant)
     const val MODEL = "gemini-3.8-flash"
+    const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
     private const val MAX = 1600
     private const val PROMPT = """
-اقرأ صورة تقرير مبيعات/فاتورة (عربي أو إنجليزي، مطبوع أو بخط اليد).
-رجّع JSON array فقط: [{"name":"اسم الصنف","qty":"الكمية","price":"سعر الوحدة"}]
+اقرأ صورة تقرير مبيعات/فاتورة (عربي أو إنجليزي أو فرنسي، مطبوع أو بخط اليد).
+رجّع JSON object فقط بالشكل التالي:
+{"invoiceDate":"تاريخ الفاتورة إن وجد أو \"\"","items":[{"name":"اسم الصنف","qty":"الكمية","price":"سعر الوحدة"}]}
 - حوّل الأرقام العربية لإنجليزية.
 - لو الإجمالي فقط موجود: سعر الوحدة = الإجمالي ÷ الكمية.
 - متضيفش صفوف الإجمالي/الخصم/الضريبة.
@@ -143,10 +156,32 @@ object Scanner {
         Firebase.ai.generativeModel(
             modelName = MODEL,
             generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
                 responseMimeType = "application/json"
                 temperature = 0f
+                maxOutputTokens = 4096
             }
         )
+    }
+
+    private val fallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                responseMimeType = "application/json"
+                temperature = 0f
+                maxOutputTokens = 4096
+            }
+        )
+    }
+
+    private fun isTransientError(t: Throwable): Boolean {
+        if (t is TimeoutCancellationException) return true
+        val m = (t.message ?: "").lowercase()
+        val authOrAppCheck = m.contains("403") || m.contains("401") || m.contains("appcheck") || m.contains("app check")
+        if (authOrAppCheck) return false
+        return m.contains("429") || m.contains("503") || m.contains("500") || m.contains("504") || m.contains("timeout")
     }
 
     suspend fun load(ctx: Context, uri: Uri): Bitmap = withContext(Dispatchers.IO) {
@@ -173,14 +208,42 @@ object Scanner {
         Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
     }
 
-    suspend fun extract(bmp: Bitmap, products: List<ProductRef>): List<ScanLine> {
-        val res = withTimeoutOrNull(60_000) {
-            model.generateContent(content { image(bmp); text(PROMPT) })
-        } ?: error("انتهت مهلة الاتصال، حاول تاني")
-        val txt = (res.text ?: "[]").trim()
+    suspend fun extractWithMetadata(bmp: Bitmap, products: List<ProductRef>): ScanExtractionResult {
+        val res = try {
+            withTimeout(25_000L) {
+                model.generateContent(content { image(bmp); text(PROMPT) })
+            }
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (isTransientError(t)) {
+                withTimeout(35_000L) {
+                    fallbackModel.generateContent(content { image(bmp); text(PROMPT) })
+                }
+            } else {
+                throw t
+            }
+        }
+        val rawText = (res.text ?: "").trim()
+        return parseExtractionResponse(rawText, products)
+    }
+
+    fun parseExtractionResponse(rawText: String, products: List<ProductRef>): ScanExtractionResult {
+        val txt = rawText.trim()
             .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val arr = JSONArray(txt)
-        return matchItems(arr, products)
+        if (txt.isEmpty()) return ScanExtractionResult(lines = emptyList())
+        return if (txt.startsWith("{")) {
+            val obj = JSONObject(txt)
+            val date = obj.optString("invoiceDate", "").trim()
+            val arr = obj.optJSONArray("items") ?: JSONArray()
+            ScanExtractionResult(invoiceDate = date, lines = matchItems(arr, products))
+        } else {
+            val arr = JSONArray(txt)
+            ScanExtractionResult(invoiceDate = "", lines = matchItems(arr, products))
+        }
+    }
+
+    suspend fun extract(bmp: Bitmap, products: List<ProductRef>): List<ScanLine> {
+        return extractWithMetadata(bmp, products).lines
     }
 
     fun matchItems(arr: JSONArray, products: List<ProductRef>): List<ScanLine> {
@@ -342,15 +405,24 @@ class ScanVM(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             ui = try {
                 val bmp = Scanner.load(getApplication(), uri)
-                val lines = Scanner.extract(bmp, products)
-                if (lines.isEmpty()) ScanUi.Err("مفيش أصناف اتقرت، جرّب صورة أوضح") else ScanUi.Review(lines)
+                val extracted = Scanner.extractWithMetadata(bmp, products)
+                if (extracted.lines.isEmpty()) {
+                    ScanUi.Err("مفيش أصناف اتقرت، جرّب صورة أوضح")
+                } else {
+                    ScanUi.Review(extracted.lines, invoiceDate = extracted.invoiceDate)
+                }
             } catch (e: CancellationException) {
-                throw e
+                if (e is TimeoutCancellationException) {
+                    ScanUi.Err("انتهت مهلة الاتصال بالذكاء الاصطناعي، يرجى المحاولة مرة أخرى")
+                } else {
+                    throw e
+                }
             } catch (e: UnknownHostException) {
                 ScanUi.Err("مفيش اتصال بالإنترنت")
             } catch (e: OutOfMemoryError) {
                 ScanUi.Err("الصورة كبيرة جداً")
             } catch (e: Exception) {
+                com.example.core.AppErrorLogger.logNonFatal("ScanReport", "Invoice scan failed", e)
                 ScanUi.Err(e.message ?: "حصل خطأ غير متوقع")
             }
         }
@@ -633,31 +705,39 @@ fun ScanReportScreen(
                         ),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceAround,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            MetricItem(label = "عدد البنود", value = "${s.lines.size}")
-                            MetricItem(
-                                label = "المطابق",
-                                value = "${conf.count { it != null }}",
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            if (conf.any { it == null }) {
-                                MetricItem(
-                                    label = "يحتاج مراجعة",
-                                    value = "${conf.count { it == null }}",
-                                    color = MaterialTheme.colorScheme.error
+                        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (s.invoiceDate.isNotBlank()) {
+                                Text(
+                                    text = "تاريخ الفاتورة المكتشف: ${s.invoiceDate}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            MetricItem(
-                                label = "الإجمالي التقديري",
-                                value = "$${String.format(Locale.US, "%.2f", totalSum)}",
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceAround,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MetricItem(label = "عدد البنود", value = "${s.lines.size}")
+                                MetricItem(
+                                    label = "المطابق",
+                                    value = "${conf.count { it != null }}",
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                if (conf.any { it == null }) {
+                                    MetricItem(
+                                        label = "يحتاج مراجعة",
+                                        value = "${conf.count { it == null }}",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                MetricItem(
+                                    label = "الإجمالي التقديري",
+                                    value = "$${String.format(Locale.US, "%.2f", totalSum)}",
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
 

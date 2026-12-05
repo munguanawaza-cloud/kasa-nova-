@@ -14,6 +14,9 @@ interface CustomerDao {
     @Query("SELECT * FROM customers ORDER BY name ASC")
     fun observeAll(): Flow<List<CustomerEntity>>
 
+    @Query("SELECT * FROM customers ORDER BY id ASC")
+    suspend fun getAllNow(): List<CustomerEntity>
+
     @Query("SELECT * FROM customers WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): CustomerEntity?
 
@@ -44,6 +47,9 @@ interface ProductDao {
     @Query("SELECT * FROM products ORDER BY name ASC")
     fun observeAll(): Flow<List<ProductEntity>>
 
+    @Query("SELECT * FROM products ORDER BY id ASC")
+    suspend fun getAllNow(): List<ProductEntity>
+
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ProductEntity?
 
@@ -64,6 +70,34 @@ interface ProductDao {
 
     @Query("UPDATE products SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Transaction
+    suspend fun adjustStockAtomic(
+        productId: Long,
+        newStock: Int,
+        reason: String,
+        note: String,
+        nowMillis: Long,
+        stockMovementDao: StockMovementDao
+    ) {
+        val product = getById(productId) ?: throw IllegalStateException("Product not found")
+        require(newStock >= 0) { "Stock cannot be negative" }
+        val delta = newStock - product.stockQuantity
+        updateStock(productId, newStock, nowMillis)
+        stockMovementDao.insert(
+            StockMovementEntity(
+                productId = product.id,
+                productName = product.name,
+                delta = delta,
+                quantityBefore = product.stockQuantity,
+                quantityAfter = newStock,
+                reason = reason,
+                note = note,
+                createdAt = nowMillis,
+                isSynced = false
+            )
+        )
+    }
 }
 
 @Dao
@@ -71,13 +105,16 @@ interface SaleDao {
     @Query("SELECT * FROM sales ORDER BY created_at DESC")
     fun observeAll(): Flow<List<SaleEntity>>
 
-    @Query("SELECT * FROM sales WHERE type = 'INSTALLMENT' AND remaining_amount > 0.0 ORDER BY due_date ASC, created_at DESC")
+    @Query("SELECT * FROM sales ORDER BY id ASC")
+    suspend fun getAllNow(): List<SaleEntity>
+
+    @Query("SELECT * FROM sales WHERE type = 'INSTALLMENT' AND remaining_amount > 0.0 AND is_cancelled = 0 ORDER BY due_date ASC, created_at DESC")
     fun observeActiveInstallments(): Flow<List<SaleEntity>>
 
     @Query("SELECT * FROM sales WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): SaleEntity?
 
-    @Query("SELECT * FROM sales WHERE day_key = :dayKey")
+    @Query("SELECT * FROM sales WHERE day_key = :dayKey AND is_cancelled = 0")
     suspend fun getByDay(dayKey: String): List<SaleEntity>
 
     @Query("SELECT * FROM sales WHERE is_synced = 0")
@@ -127,12 +164,237 @@ interface SaleDao {
         }
         return saleId
     }
+
+    @Transaction
+    suspend fun recordSaleFullAtomic(
+        sale: SaleEntity,
+        productDao: ProductDao,
+        paymentDao: PaymentDao,
+        customerDao: CustomerDao,
+        stockMovementDao: StockMovementDao,
+        scheduleDao: InstallmentScheduleDao,
+        transactionDao: TransactionDao,
+        loyaltyPointsAwarded: Int,
+        dayKey: String,
+        schedules: List<InstallmentScheduleEntity>
+    ): Long {
+        val product = productDao.getById(sale.productId)
+            ?: throw IllegalStateException("Product not found")
+        require(product.stockQuantity >= sale.quantity) { "Insufficient stock" }
+        val newStock = product.stockQuantity - sale.quantity
+        productDao.updateStock(product.id, newStock, sale.createdAt)
+        val saleId = insertSale(sale)
+
+        stockMovementDao.insert(
+            StockMovementEntity(
+                productId = product.id,
+                productName = product.name,
+                delta = -sale.quantity,
+                quantityBefore = product.stockQuantity,
+                quantityAfter = newStock,
+                reason = StockMovementReason.SALE,
+                note = "Vente #$saleId (${sale.customerName})",
+                createdAt = sale.createdAt,
+                isSynced = false
+            )
+        )
+
+        if (sale.paidAmount > 0.0) {
+            paymentDao.insert(
+                PaymentEntity(
+                    saleId = saleId,
+                    customerName = sale.customerName,
+                    amount = sale.paidAmount,
+                    discountApplied = 0.0,
+                    currency = sale.currency,
+                    paymentDate = sale.createdAt,
+                    dayKey = dayKey,
+                    isSynced = false
+                )
+            )
+            val txCurr = if (sale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+            val txChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+            transactionDao.insertTransaction(
+                TransactionEntity(
+                    type = TransactionType.SALE,
+                    amount = sale.paidAmount,
+                    currency = txCurr,
+                    paymentChannel = txChannel,
+                    customerName = sale.customerName,
+                    costOfGoods = product.unitCost(sale.currency) * sale.quantity,
+                    description = "Vente #$saleId: ${product.name} (x${sale.quantity})",
+                    timestamp = sale.createdAt,
+                    syncStatus = SyncStatus.PENDING
+                )
+            )
+        }
+
+        if (schedules.isNotEmpty()) {
+            scheduleDao.insertAll(schedules.map { it.copy(saleId = saleId) })
+        }
+
+        customerDao.promotePotentialToActive(sale.customerId, sale.createdAt)
+        if (loyaltyPointsAwarded > 0) {
+            customerDao.addLoyaltyPoints(sale.customerId, loyaltyPointsAwarded, sale.createdAt)
+        }
+        return saleId
+    }
+
+    @Transaction
+    suspend fun receiveInstallmentPaymentAtomic(
+        saleId: Long,
+        updatedSale: SaleEntity,
+        payment: PaymentEntity,
+        paymentChannel: PaymentChannel,
+        loyaltyPointsAwarded: Int,
+        nowMillis: Long,
+        creditedToBalance: Double,
+        paymentDao: PaymentDao,
+        transactionDao: TransactionDao,
+        customerDao: CustomerDao,
+        scheduleDao: InstallmentScheduleDao
+    ): PaymentEntity {
+        updateSale(updatedSale)
+        val paymentId = paymentDao.insert(payment)
+        val finalPayment = payment.copy(id = paymentId)
+
+        val txCurr = if (updatedSale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+        transactionDao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.COLLECTION,
+                amount = payment.amount,
+                currency = txCurr,
+                paymentChannel = paymentChannel,
+                customerName = updatedSale.customerName,
+                description = "Encaissement #REC-$paymentId vente #$saleId: ${updatedSale.productName}",
+                timestamp = nowMillis,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+
+        var toAllocate = creditedToBalance
+        val schedules = scheduleDao.getForSale(saleId)
+        for (item in schedules) {
+            if (toAllocate <= 0.0001) break
+            val itemRemaining = (item.amountDue - item.amountPaid).coerceAtLeast(0.0)
+            if (itemRemaining <= 0.0001 || item.status == "PAID" || item.status == "CANCELLED") continue
+            val alloc = toAllocate.coerceAtMost(itemRemaining)
+            val newPaidItem = item.amountPaid + alloc
+            val newStatus = if (newPaidItem >= item.amountDue - 0.01) "PAID" else "PARTIAL"
+            scheduleDao.update(
+                item.copy(
+                    amountPaid = newPaidItem,
+                    status = newStatus,
+                    paidAt = nowMillis,
+                    isSynced = false
+                )
+            )
+            toAllocate -= alloc
+        }
+
+        if (loyaltyPointsAwarded > 0) {
+            customerDao.addLoyaltyPoints(updatedSale.customerId, loyaltyPointsAwarded, nowMillis)
+        }
+
+        return finalPayment
+    }
+
+    @Transaction
+    suspend fun cancelSaleWithRestockAtomic(
+        saleId: Long,
+        reason: String,
+        actorName: String,
+        nowMillis: Long,
+        dayKey: String,
+        productDao: ProductDao,
+        stockMovementDao: StockMovementDao,
+        scheduleDao: InstallmentScheduleDao,
+        expenseDao: ExpenseDao,
+        transactionDao: TransactionDao,
+        chatDao: ChatDao
+    ): SaleEntity {
+        val sale = getById(saleId) ?: throw IllegalStateException("Vente introuvable")
+        require(!sale.isCancelled) { "Cette vente est déjà annulée" }
+
+        val cancelledSale = sale.copy(
+            isCancelled = true,
+            cancellationReason = reason.trim(),
+            cancelledAt = nowMillis,
+            isSynced = false
+        )
+        updateSale(cancelledSale)
+        scheduleDao.cancelForSale(saleId)
+
+        val product = productDao.getById(sale.productId)
+        if (product != null) {
+            val newStock = product.stockQuantity + sale.quantity
+            productDao.updateStock(product.id, newStock, nowMillis)
+            stockMovementDao.insert(
+                StockMovementEntity(
+                    productId = product.id,
+                    productName = product.name,
+                    delta = sale.quantity,
+                    quantityBefore = product.stockQuantity,
+                    quantityAfter = newStock,
+                    reason = StockMovementReason.RETURN,
+                    note = "Annulation vente #$saleId: $reason",
+                    createdAt = nowMillis,
+                    isSynced = false
+                )
+            )
+        }
+
+        if (sale.paidAmount > 0.0) {
+            val txCurr = if (sale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+            val txChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+            expenseDao.insert(
+                ExpenseEntity(
+                    title = "Remboursement annulation #KN-$saleId",
+                    amount = sale.paidAmount,
+                    currency = sale.currency,
+                    expenseDate = nowMillis,
+                    dayKey = dayKey,
+                    category = ExpenseCategory.REFUND,
+                    responsibleName = actorName,
+                    note = reason.trim(),
+                    isSynced = false
+                )
+            )
+            transactionDao.insertTransaction(
+                TransactionEntity(
+                    type = TransactionType.EXPENSE,
+                    amount = sale.paidAmount,
+                    currency = txCurr,
+                    paymentChannel = txChannel,
+                    customerName = sale.customerName,
+                    description = "Remboursement annulation #KN-$saleId ($reason)",
+                    timestamp = nowMillis,
+                    syncStatus = SyncStatus.PENDING
+                )
+            )
+        }
+
+        chatDao.insert(
+            ChatEntity(
+                remoteId = "audit_sale_cancel_${saleId}_$nowMillis",
+                senderRole = "OWNER",
+                senderName = actorName,
+                text = "[AUDIT] Vente #KN-$saleId annulée par $actorName. Restock +${sale.quantity}. Motif: $reason",
+                createdAt = nowMillis,
+                isSynced = false
+            )
+        )
+        return cancelledSale
+    }
 }
 
 @Dao
 interface PaymentDao {
     @Query("SELECT * FROM payments ORDER BY payment_date DESC")
     fun observeAll(): Flow<List<PaymentEntity>>
+
+    @Query("SELECT * FROM payments ORDER BY id ASC")
+    suspend fun getAllNow(): List<PaymentEntity>
 
     @Query("SELECT * FROM payments WHERE sale_id = :saleId ORDER BY payment_date DESC")
     fun observeForSale(saleId: Long): Flow<List<PaymentEntity>>
@@ -155,6 +417,9 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses ORDER BY expense_date DESC")
     fun observeAll(): Flow<List<ExpenseEntity>>
 
+    @Query("SELECT * FROM expenses ORDER BY id ASC")
+    suspend fun getAllNow(): List<ExpenseEntity>
+
     @Query("SELECT * FROM expenses WHERE day_key = :dayKey")
     suspend fun getByDay(dayKey: String): List<ExpenseEntity>
 
@@ -166,6 +431,28 @@ interface ExpenseDao {
 
     @Query("UPDATE expenses SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Transaction
+    suspend fun recordExpenseAtomic(
+        expense: ExpenseEntity,
+        transactionDao: TransactionDao
+    ): Long {
+        val id = insert(expense)
+        val txCurr = if (expense.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+        val txChannel = if (expense.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+        transactionDao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                amount = expense.amount,
+                currency = txCurr,
+                paymentChannel = txChannel,
+                description = "[${expense.category}] ${expense.title}",
+                timestamp = expense.expenseDate,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+        return id
+    }
 }
 
 @Dao
@@ -250,11 +537,20 @@ interface WorkShiftDao {
     @Query("SELECT * FROM work_shifts WHERE date_key = :dateKey ORDER BY check_in_millis DESC")
     suspend fun getByDate(dateKey: String): List<WorkShiftEntity>
 
+    @Query("SELECT * FROM work_shifts WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<WorkShiftEntity>
+
+    @Query("SELECT * FROM work_shifts ORDER BY id ASC")
+    suspend fun getAllNow(): List<WorkShiftEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(shift: WorkShiftEntity): Long
 
     @Update
     suspend fun update(shift: WorkShiftEntity)
+
+    @Query("UPDATE work_shifts SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
 }
 
 @Dao
@@ -262,8 +558,108 @@ interface CashReconciliationDao {
     @Query("SELECT * FROM cash_reconciliations ORDER BY created_at DESC")
     fun observeAll(): Flow<List<CashReconciliationEntity>>
 
+    @Query("SELECT * FROM cash_reconciliations WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<CashReconciliationEntity>
+
+    @Query("SELECT * FROM cash_reconciliations ORDER BY id ASC")
+    suspend fun getAllNow(): List<CashReconciliationEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(reconciliation: CashReconciliationEntity): Long
+
+    @Query("UPDATE cash_reconciliations SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
 }
 
+@Dao
+interface StockMovementDao {
+    @Query("SELECT * FROM stock_movements ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<StockMovementEntity>>
 
+    @Query("SELECT * FROM stock_movements WHERE product_id = :productId ORDER BY created_at DESC")
+    fun observeForProduct(productId: Long): Flow<List<StockMovementEntity>>
+
+    @Query("SELECT * FROM stock_movements WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<StockMovementEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(movement: StockMovementEntity): Long
+
+    @Query("UPDATE stock_movements SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
+}
+
+@Dao
+interface InstallmentScheduleDao {
+    @Query("SELECT * FROM installment_schedules ORDER BY due_date ASC, installment_number ASC")
+    fun observeAll(): Flow<List<InstallmentScheduleEntity>>
+
+    @Query("SELECT * FROM installment_schedules WHERE sale_id = :saleId ORDER BY installment_number ASC")
+    fun observeForSale(saleId: Long): Flow<List<InstallmentScheduleEntity>>
+
+    @Query("SELECT * FROM installment_schedules WHERE sale_id = :saleId ORDER BY installment_number ASC")
+    suspend fun getForSale(saleId: Long): List<InstallmentScheduleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<InstallmentScheduleEntity>)
+
+    @Update
+    suspend fun update(item: InstallmentScheduleEntity)
+
+    @Query("UPDATE installment_schedules SET status = 'CANCELLED', is_synced = 0 WHERE sale_id = :saleId")
+    suspend fun cancelForSale(saleId: Long)
+}
+
+@Dao
+interface CurrencyExchangeDao {
+    @Query("SELECT * FROM currency_exchanges ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<CurrencyExchangeEntity>>
+
+    @Query("SELECT * FROM currency_exchanges WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<CurrencyExchangeEntity>
+
+    @Query("SELECT * FROM currency_exchanges ORDER BY id ASC")
+    suspend fun getAllNow(): List<CurrencyExchangeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(exchange: CurrencyExchangeEntity): Long
+
+    @Query("UPDATE currency_exchanges SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
+
+    @Transaction
+    suspend fun recordExchangeAtomic(
+        exchange: CurrencyExchangeEntity,
+        transactionDao: TransactionDao
+    ): Long {
+        val id = insert(exchange)
+        val outCurr = if (exchange.fromCurrency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+        val outChannel = if (exchange.fromCurrency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+        val inCurr = if (exchange.toCurrency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+        val inChannel = if (exchange.toCurrency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+
+        transactionDao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                amount = exchange.fromAmount,
+                currency = outCurr,
+                paymentChannel = outChannel,
+                description = "Change #$id sortie (${exchange.fromCurrency} -> ${exchange.toCurrency} @ ${exchange.rate})",
+                timestamp = exchange.createdAt,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+        transactionDao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.COLLECTION,
+                amount = exchange.toAmount,
+                currency = inCurr,
+                paymentChannel = inChannel,
+                description = "Change #$id entrée (${exchange.fromCurrency} -> ${exchange.toCurrency} @ ${exchange.rate})",
+                timestamp = exchange.createdAt,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+        return id
+    }
+}

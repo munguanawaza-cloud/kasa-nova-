@@ -442,14 +442,14 @@ object PdfGenerator {
         canvas.drawLine(40f, y, 555f, y, linePaint)
 
         // Financial Summary Blocks (Separated USD and CDF)
-        val usdSales = sales.filter { it.currency == CurrencyCode.USD }
+        val activeSales = sales.filter { !it.isCancelled }
+        val usdSales = activeSales.filter { it.currency == CurrencyCode.USD }
         val usdPayments = payments.filter { it.currency == CurrencyCode.USD }
         val totalUsdSales = usdSales.sumOf { it.totalPrice }
-        val totalUsdPaid = usdPayments.sumOf { it.amount } + usdSales.sumOf { it.paidAmount }
         val effectivePaidUsd = usdSales.sumOf { it.paidAmount }
         val remainingUsd = usdSales.sumOf { it.remainingAmount }
 
-        val cdfSales = sales.filter { it.currency == CurrencyCode.CDF }
+        val cdfSales = activeSales.filter { it.currency == CurrencyCode.CDF }
         val totalCdfSales = cdfSales.sumOf { it.totalPrice }
         val effectivePaidCdf = cdfSales.sumOf { it.paidAmount }
         val remainingCdf = cdfSales.sumOf { it.remainingAmount }
@@ -598,15 +598,16 @@ object PdfGenerator {
         sales: List<SaleEntity>,
         payments: List<com.example.data.local.PaymentEntity>
     ): String {
-        val usdSales = sales.filter { it.currency == CurrencyCode.USD }
-        val cdfSales = sales.filter { it.currency == CurrencyCode.CDF }
+        val activeSales = sales.filter { !it.isCancelled }
+        val usdSales = activeSales.filter { it.currency == CurrencyCode.USD }
+        val cdfSales = activeSales.filter { it.currency == CurrencyCode.CDF }
         val totalUsd = usdSales.sumOf { it.totalPrice }
         val paidUsd = usdSales.sumOf { it.paidAmount }
         val remUsd = usdSales.sumOf { it.remainingAmount }
         val totalCdf = cdfSales.sumOf { it.totalPrice }
         val paidCdf = cdfSales.sumOf { it.paidAmount }
         val remCdf = cdfSales.sumOf { it.remainingAmount }
-        val overdueCount = sales.count { it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, TimeUtils.nowMillis()) && it.remainingAmount > 0.0 }
+        val overdueCount = activeSales.count { it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, TimeUtils.nowMillis()) && it.remainingAmount > 0.0 }
 
         return """
             *KASA NOVA · HAMADA GROUP*

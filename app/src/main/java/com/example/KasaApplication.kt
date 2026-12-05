@@ -11,7 +11,6 @@ import java.io.File
 class KasaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        KasaFirebaseService.initialize(this)
         CrashReporter.init(this)
         val crashFile = File(filesDir, "crash.txt")
         val currentHandler = Thread.getDefaultUncaughtExceptionHandler()
