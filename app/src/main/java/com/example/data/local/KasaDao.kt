@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.abs
 
 @Dao
 interface CustomerDao {
@@ -243,6 +244,7 @@ interface SaleDao {
     @Transaction
     suspend fun receiveInstallmentPaymentAtomic(
         saleId: Long,
+        expectedSale: SaleEntity,
         updatedSale: SaleEntity,
         payment: PaymentEntity,
         paymentChannel: PaymentChannel,
@@ -254,6 +256,21 @@ interface SaleDao {
         customerDao: CustomerDao,
         scheduleDao: InstallmentScheduleDao
     ): PaymentEntity {
+        val currentSale = getById(saleId)
+            ?: throw IllegalStateException("Vente introuvable")
+        require(!currentSale.isCancelled) { "Vente annulée : encaissement refusé" }
+        require(currentSale.currency == expectedSale.currency) {
+            "La devise de la vente a changé : encaissement refusé"
+        }
+        require(
+            abs(currentSale.remainingAmount - expectedSale.remainingAmount) <= 0.001 &&
+                abs(currentSale.paidAmount - expectedSale.paidAmount) <= 0.001
+        ) {
+            "Le solde de cette vente a changé. Actualisez la vente avant d'enregistrer le paiement."
+        }
+        require(updatedSale.remainingAmount >= 0.0 && updatedSale.paidAmount <= updatedSale.totalPrice + 0.001) {
+            "Mise à jour du solde invalide"
+        }
         updateSale(updatedSale)
         val paymentId = paymentDao.insert(payment)
         val finalPayment = payment.copy(id = paymentId)
