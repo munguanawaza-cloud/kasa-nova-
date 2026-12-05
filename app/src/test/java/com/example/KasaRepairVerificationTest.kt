@@ -29,6 +29,7 @@ import com.example.ui.KasaUiState
 import com.example.utils.KasaReportType
 import com.example.utils.KasaReportsGenerator
 import com.example.utils.TimeUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -380,10 +381,10 @@ class KasaRepairVerificationTest {
             installmentCount = 1
         ).getOrThrow()
 
-        val firstAttempt = async {
+        val firstAttempt = async(Dispatchers.IO) {
             repository.receiveInstallmentPayment(sale, 6.0, PaymentChannel.CASH_USD)
         }
-        val secondAttempt = async {
+        val secondAttempt = async(Dispatchers.IO) {
             repository.receiveInstallmentPayment(sale, 6.0, PaymentChannel.CASH_USD)
         }
         val results = listOf(firstAttempt.await(), secondAttempt.await())
