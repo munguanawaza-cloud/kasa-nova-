@@ -224,6 +224,16 @@ class KasaOfflineRepository(
     ): Result<SaleEntity> {
         return try {
             require(quantity > 0) { "La quantité doit être positive" }
+            require(saleType == SaleType.CASH || saleType == SaleType.INSTALLMENT) {
+                "Type de vente invalide"
+            }
+            require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) {
+                "Devise invalide : seules USD et CDF sont autorisées"
+            }
+            require(paidAmountInput.isFinite()) { "Montant payé invalide" }
+            if (saleType == SaleType.INSTALLMENT) {
+                require(paidAmountInput >= 0.0) { "Le montant initial payé ne peut pas être négatif" }
+            }
             val freshProduct = localDb.productDao().getById(product.id) ?: product
             require(freshProduct.stockQuantity >= quantity) { "Stock insuffisant (${freshProduct.stockQuantity} disponible)" }
 
@@ -339,6 +349,15 @@ class KasaOfflineRepository(
     ): Result<InstallmentPaymentOutcome> {
         return try {
             val freshSale = localDb.saleDao().getById(sale.id) ?: sale
+            require(freshSale.currency == CurrencyCode.USD || freshSale.currency == CurrencyCode.CDF) {
+                "Devise de vente invalide : encaissement refusé"
+            }
+            require(paymentChannel != PaymentChannel.CASH_USD || freshSale.currency == CurrencyCode.USD) {
+                "Le canal de paiement USD ne correspond pas à la devise de la vente"
+            }
+            require(paymentChannel != PaymentChannel.CASH_CDF || freshSale.currency == CurrencyCode.CDF) {
+                "Le canal de paiement CDF ne correspond pas à la devise de la vente"
+            }
             require(!freshSale.isCancelled) { "Vente annulée : encaissement refusé" }
             require(freshSale.remainingAmount > 0.001) { "Cette vente est déjà entièrement soldée" }
             require(amount > 0.0) { "Le montant encaissé doit être positif" }
@@ -376,6 +395,7 @@ class KasaOfflineRepository(
 
             val finalPayment = localDb.saleDao().receiveInstallmentPaymentAtomic(
                 saleId = freshSale.id,
+                expectedSale = freshSale,
                 updatedSale = updatedSale,
                 payment = payment,
                 paymentChannel = paymentChannel,
