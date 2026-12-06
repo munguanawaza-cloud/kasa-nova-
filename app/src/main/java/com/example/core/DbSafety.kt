@@ -6,22 +6,33 @@ import java.security.SecureRandom
 
 object DbSafety {
     private const val PREF_KEY_PASSPHRASE = "kasa_sqlcipher_passphrase_hex"
+    private val passphrasePattern = Regex("[0-9a-fA-F]{64}")
 
     fun getPassphraseHex(context: Context): String {
         val prefs = try {
             KasaPreferences.get(context)
         } catch (e: Exception) {
+            // Do not clear encrypted preferences or the Keystore key: they may hold
+            // the only key capable of opening an existing database.
             KasaPreferences.reset(context)
             KasaPreferences.get(context)
         }
-        var hex = prefs.getString(PREF_KEY_PASSPHRASE, null)
-        if (hex == null || hex.length != 64) {
-            val randomBytes = ByteArray(32)
-            SecureRandom().nextBytes(randomBytes)
-            hex = randomBytes.joinToString("") { "%02x".format(it) }
-            prefs.edit().putString(PREF_KEY_PASSPHRASE, hex).commit()
+
+        val storedHex = prefs.getString(PREF_KEY_PASSPHRASE, null)
+        if (storedHex != null) {
+            check(passphrasePattern.matches(storedHex)) {
+                "Stored database key is invalid; refusing to replace it and risk losing access to existing data."
+            }
+            return storedHex
         }
-        return hex
+
+        val randomBytes = ByteArray(32)
+        SecureRandom().nextBytes(randomBytes)
+        val generatedHex = randomBytes.joinToString("") { "%02x".format(it) }
+        check(prefs.edit().putString(PREF_KEY_PASSPHRASE, generatedHex).commit()) {
+            "Unable to persist the database key; refusing to open the database with an ephemeral key."
+        }
+        return generatedHex
     }
 
     fun getPassphraseBytes(context: Context): ByteArray {

@@ -4,10 +4,12 @@ import { getFirestore } from "firebase-admin/firestore";
 import * as crypto from "crypto";
 
 admin.initializeApp();
-const FIRESTORE_DB_ID =
-  process.env.FIRESTORE_DATABASE_ID ||
-  "ai-studio-android-kasaaias-f502b3ec-d875-422e-b840-3deca7513d2b";
-const db = getFirestore(admin.app(), FIRESTORE_DB_ID);
+// FIRESTORE_DATABASE_ID is an optional Firestore database name, not a Firebase
+// project ID. Use the existing project's default database unless explicitly
+// configured for a named database.
+const db = process.env.FIRESTORE_DATABASE_ID
+  ? getFirestore(admin.app(), process.env.FIRESTORE_DATABASE_ID)
+  : getFirestore(admin.app());
 
 const ENFORCE_APP_CHECK = process.env.ENFORCE_APP_CHECK === "true" || process.env.NODE_ENV === "production";
 
@@ -17,7 +19,7 @@ function verifyAppCheck(context: functions.https.CallableContext) {
   }
 }
 
-// 5. setUserRole: caller must be owner, target shopId must equal caller's shopId
+// setUserRole: caller must be owner, target shopId must equal caller's shopId
 export const setUserRole = functions.https.onCall(async (data, context) => {
   verifyAppCheck(context);
   if (!context.auth || context.auth.token.role !== "owner") {
@@ -26,7 +28,8 @@ export const setUserRole = functions.https.onCall(async (data, context) => {
 
   const callerShopId = context.auth.token.shopId;
   const { uid, shopId, role } = data;
-  if (!uid || !shopId || !role || (role !== "owner" && role !== "agent")) {
+  if (typeof uid !== "string" || !uid.trim() || typeof shopId !== "string" || !shopId.trim() ||
+      (role !== "owner" && role !== "agent")) {
     throw new functions.https.HttpsError("invalid-argument", "Missing or invalid parameters.");
   }
 
@@ -38,7 +41,7 @@ export const setUserRole = functions.https.onCall(async (data, context) => {
   return { success: true, message: `User ${uid} assigned to shop ${shopId} as ${role}` };
 });
 
-// 4. createCashDrop
+// createCashDrop
 export const createCashDrop = functions.https.onCall(async (data, context) => {
   verifyAppCheck(context);
   if (!context.auth) {
@@ -47,16 +50,18 @@ export const createCashDrop = functions.https.onCall(async (data, context) => {
 
   const shopId = context.auth.token.shopId;
   const role = context.auth.token.role;
-  if (!shopId || (role !== "owner" && role !== "agent")) {
+  if (typeof shopId !== "string" || !shopId || (role !== "owner" && role !== "agent")) {
     throw new functions.https.HttpsError("permission-denied", "Authorized shop owner or agent role required.");
   }
 
   const { amount, currency, note } = data;
-  if (!amount || typeof amount !== "number" || !isFinite(amount) || amount <= 0 || amount > 1000000) {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
     throw new functions.https.HttpsError("invalid-argument", "Invalid amount specified.");
   }
+  if (currency !== "USD" && currency !== "CDF") {
+    throw new functions.https.HttpsError("invalid-argument", "Currency must be USD or CDF.");
+  }
 
-  const validCurrency = ["USD", "CDF"].includes(currency) ? currency : "USD";
   const cleanNote = typeof note === "string" ? note.trim().substring(0, 200) : "";
   const agentName = context.auth.token.name || context.auth.token.email || "Agent Kolwezi";
 
@@ -68,12 +73,12 @@ export const createCashDrop = functions.https.onCall(async (data, context) => {
   const dropRef = db.collection("shops").doc(shopId).collection("cash_drops").doc();
   const secretRef = db.collection("shops").doc(shopId).collection("cash_drop_secrets").doc(dropRef.id);
   const now = admin.firestore.FieldValue.serverTimestamp();
-  const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
   const dropData = {
     userId: context.auth.uid,
     amount,
-    currency: validCurrency,
+    currency,
     status: "pending",
     attempts: 0,
     agentName,
@@ -100,7 +105,7 @@ export const createCashDrop = functions.https.onCall(async (data, context) => {
   };
 });
 
-// 1 & 2. confirmCashDrop restructured: transaction returns result object without throwing inside; HttpsError thrown outside.
+// confirmCashDrop uses a transaction so concurrent attempts cannot bypass the lock.
 export const confirmCashDrop = functions.https.onCall(async (data, context) => {
   verifyAppCheck(context);
   if (!context.auth) {
@@ -109,12 +114,12 @@ export const confirmCashDrop = functions.https.onCall(async (data, context) => {
 
   const shopId = context.auth.token.shopId;
   const role = context.auth.token.role;
-  if (!shopId || role !== "owner") {
+  if (typeof shopId !== "string" || !shopId || role !== "owner") {
     throw new functions.https.HttpsError("permission-denied", "Only shop owners can confirm cash drops.");
   }
 
   const { dropId, enteredOtp } = data;
-  if (!dropId || !enteredOtp || typeof enteredOtp !== "string") {
+  if (typeof dropId !== "string" || !dropId.trim() || typeof enteredOtp !== "string") {
     throw new functions.https.HttpsError("invalid-argument", "Missing dropId or enteredOtp.");
   }
 
@@ -147,32 +152,44 @@ export const confirmCashDrop = functions.https.onCall(async (data, context) => {
       return { success: false, errorCode: "not-found", errorMessage: "Cash drop secret record not found." };
     }
 
-    const secret = secretDoc.data()!;
-    const attempts = (drop.attempts || 0) + 1;
-
-    // Lock after 5 failed attempts
-    if (attempts > 5) {
-      transaction.update(dropRef, { status: "locked", attempts, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+    const attemptsSoFar = Number.isInteger(drop.attempts) && drop.attempts >= 0 ? drop.attempts : 0;
+    if (attemptsSoFar >= 5) {
+      transaction.update(dropRef, { status: "locked", updatedAt: admin.firestore.FieldValue.serverTimestamp() });
       return { success: false, errorCode: "resource-exhausted", errorMessage: "Too many failed attempts. Drop locked." };
     }
 
-    const expiresAtTimestamp = drop.expiresAt as admin.firestore.Timestamp;
-    if (expiresAtTimestamp && expiresAtTimestamp.toMillis() < Date.now()) {
-      transaction.update(dropRef, { status: "expired", attempts, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+    const expiresAtTimestamp = drop.expiresAt as admin.firestore.Timestamp | undefined;
+    if (!expiresAtTimestamp || expiresAtTimestamp.toMillis() <= Date.now()) {
+      transaction.update(dropRef, { status: "expired", updatedAt: admin.firestore.FieldValue.serverTimestamp() });
       return { success: false, errorCode: "deadline-exceeded", errorMessage: "OTP has expired." };
     }
 
-    const storedHashStr = secret.otpHash as string;
+    const storedHashStr = secretDoc.get("otpHash");
+    if (typeof storedHashStr !== "string") {
+      return { success: false, errorCode: "failed-precondition", errorMessage: "Cash drop secret record is invalid." };
+    }
     const [salt, originalHash] = storedHashStr.split(":");
-    const candidateHash = crypto.createHmac("sha256", salt).update(enteredOtp.trim()).digest("hex");
-    const originalBuf = Buffer.from(originalHash || "", "hex");
+    if (!salt || !/^[0-9a-f]{64}$/i.test(originalHash || "")) {
+      return { success: false, errorCode: "failed-precondition", errorMessage: "Cash drop secret record is invalid." };
+    }
+
+    const entered = enteredOtp.trim();
+    const candidateHash = crypto.createHmac("sha256", salt).update(entered).digest("hex");
+    const originalBuf = Buffer.from(originalHash, "hex");
     const candidateBuf = Buffer.from(candidateHash, "hex");
-    const isMatch = originalBuf.length > 0 && originalBuf.length === candidateBuf.length &&
-      crypto.timingSafeEqual(originalBuf, candidateBuf);
+    const isMatch = crypto.timingSafeEqual(originalBuf, candidateBuf);
+    const attempts = attemptsSoFar + 1;
 
     if (!isMatch) {
-      transaction.update(dropRef, { attempts, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
-      return { success: false, errorCode: "invalid-argument", errorMessage: "INVALID_OTP" };
+      const locked = attempts >= 5;
+      transaction.update(dropRef, {
+        attempts,
+        ...(locked ? { status: "locked" } : {}),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return locked
+        ? { success: false, errorCode: "resource-exhausted", errorMessage: "Too many failed attempts. Drop locked." }
+        : { success: false, errorCode: "invalid-argument", errorMessage: "INVALID_OTP" };
     }
 
     const now = admin.firestore.FieldValue.serverTimestamp();
