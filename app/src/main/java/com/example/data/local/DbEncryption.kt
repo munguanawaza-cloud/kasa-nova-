@@ -44,6 +44,7 @@ object DbEncryption {
             val bytes = ByteArray(32)
             random.nextBytes(bytes)
             passphraseString = bytes.joinToString("") { "%02x".format(it) }
+            bytes.fill(0)
             val committed = sharedPreferences.edit()
                 .putString(KEY_PASSPHRASE, passphraseString)
                 .commit()
@@ -63,6 +64,8 @@ object DbEncryption {
         val appContext = context.applicationContext
         SQLiteDatabase.loadLibs(appContext)
         val passphrase = getOrCreatePassphrase(appContext)
-        return SupportFactory(passphrase)
+        // SQLCipher clears the in-memory passphrase bytes after the helper opens.
+        // The encrypted preference remains the durable source for subsequent opens.
+        return SupportFactory(passphrase, null, true)
     }
 }
