@@ -1,0 +1,16 @@
+{
+	"image": "mcr.microsoft.com/devcontainers/universal:2",
+	"features": {
+		"ghcr.io/jajera/features/agentcore-cli:1": {
+			"packageVersion": "latest"
+		},
+		"ghcr.io/devcontainer-config/features/dot-config:5": {},
+		"ghcr.io/wcgomes/devcontainer-features/agency-agents:0": {
+			"autoupdate": true
+		},
+		"ghcr.io/wcgomes/devcontainer-features/agents-workspace:0": {
+			"includeAgency": true,
+			"autoupdate": true
+		}
+	}
+}
