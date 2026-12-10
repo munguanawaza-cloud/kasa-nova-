@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
@@ -125,6 +126,7 @@ fun OwnerDashboardScreen(
     onNavigateLeadFinder: () -> Unit = {},
     onNavigateAuth: () -> Unit = {},
     onNavigateScanReport: () -> Unit = {},
+    onNavigateFleet: () -> Unit = {},
     onToggleWorkShift: () -> Unit = {},
     onRecordExchange: (String, Double, Double, String) -> Unit = { _, _, _, _ -> },
     onRefreshErrorLogs: () -> Unit = {},
@@ -805,18 +807,35 @@ fun OwnerDashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                DashboardModuleTile(
-                    title = if (isArabic) {
-                        "مسح فواتير ودفاتر المبيعات بالذكاء (AI Scan)"
-                    } else {
-                        "Scan Rapport Papier · قراءة الفواتير"
-                    },
-                    icon = Icons.Filled.DocumentScanner,
-                    accent = SovereignGold,
-                    tag = "tile_scan_report",
-                    onClick = onNavigateScanReport,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DashboardModuleTile(
+                        title = if (isArabic) {
+                            "مسح فواتير المبيعات (AI Scan)"
+                        } else {
+                            "Scan Rapport Papier"
+                        },
+                        icon = Icons.Filled.DocumentScanner,
+                        accent = SovereignGold,
+                        tag = "tile_scan_report",
+                        onClick = onNavigateScanReport,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val activeTripsCount = state.fleetTrips.count {
+                        it.status == com.example.data.local.FleetTripStatus.ACTIVE
+                    }
+                    DashboardModuleTile(
+                        title = strings.moduleFleetTracking,
+                        badge = activeTripsCount.takeIf { it > 0 }?.toString(),
+                        icon = Icons.Filled.GpsFixed,
+                        accent = if (activeTripsCount > 0) UsdEmerald else CdfCobalt,
+                        tag = "tile_fleet_tracking",
+                        onClick = onNavigateFleet,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 

@@ -140,7 +140,9 @@ data class KasaStrings(
     val supplierDebtsTitle: String,
     val addSupplierDebt: String,
     val paySupplierDebt: String,
-    val supplierNameLabel: String
+    val supplierNameLabel: String,
+    val moduleFleetTracking: String,
+    val fleetConsentDisclosure: String
 )
 
 val FrenchStrings = KasaStrings(
@@ -276,7 +278,9 @@ val FrenchStrings = KasaStrings(
     supplierDebtsTitle = "Dettes Fournisseurs",
     addSupplierDebt = "Nouvelle Dette Fournisseur",
     paySupplierDebt = "Régler",
-    supplierNameLabel = "Nom du fournisseur"
+    supplierNameLabel = "Nom du fournisseur",
+    moduleFleetTracking = "Flotte & GPS",
+    fleetConsentDisclosure = "Le suivi GPS enregistre votre trajet et vos visites clients uniquement pendant cette session de travail active, avec une notification visible et arrêt à tout moment."
 )
 
 val ArabicStrings = KasaStrings(
@@ -412,7 +416,9 @@ val ArabicStrings = KasaStrings(
     supplierDebtsTitle = "ديون الموردين",
     addSupplierDebt = "إضافة دين مورد",
     paySupplierDebt = "سداد دفعة",
-    supplierNameLabel = "اسم المورد"
+    supplierNameLabel = "اسم المورد",
+    moduleFleetTracking = "الأسطول و GPS",
+    fleetConsentDisclosure = "يقوم تتبع GPS بتسجيل مسارك وزيارات العملاء فقط أثناء جلسة العمل النشطة هذه، مع إشعار ظاهر باستمرار وإمكانية الإيقاف في أي وقت."
 )
 
 val LocalKasaStrings = staticCompositionLocalOf { ArabicStrings }

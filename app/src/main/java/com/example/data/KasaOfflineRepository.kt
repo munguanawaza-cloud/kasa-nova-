@@ -7,8 +7,14 @@ import com.example.data.local.CurrencyType
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.CustomerStatus
+import com.example.data.local.CustomerVisitEntity
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.FleetTripEntity
+import com.example.data.local.FleetTripStatus
+import com.example.data.local.FleetVehicleEntity
+import com.example.data.local.FleetVehicleStatus
+import com.example.data.local.GpsRoutePointEntity
 import com.example.data.local.InstallmentScheduleEntity
 import com.example.data.local.KasaDatabase
 import com.example.data.local.PaymentChannel
@@ -22,6 +28,7 @@ import com.example.data.local.StockMovementReason
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierDebtStatus
 import com.example.data.local.SyncStatus
+import com.example.data.local.VisitOutcome
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.sync.CashDropRecord
@@ -68,10 +75,20 @@ class KasaOfflineRepository(
         localDb.currencyExchangeDao().observeAll()
     fun observeSupplierDebts(): Flow<List<SupplierDebtEntity>> =
         localDb.supplierDebtDao().observeAll()
+    fun observeVehicles(): Flow<List<FleetVehicleEntity>> =
+        localDb.vehicleDao().observeAll()
+    fun observeFleetTrips(): Flow<List<FleetTripEntity>> =
+        localDb.fleetTripDao().observeAll()
+    fun observeGpsRoutePoints(): Flow<List<GpsRoutePointEntity>> =
+        localDb.gpsRoutePointDao().observeAll()
+    fun observeCustomerVisits(): Flow<List<CustomerVisitEntity>> =
+        localDb.customerVisitDao().observeAll()
 
     fun observeCashDrops(): Flow<List<CashDropRecord>> = syncManager.observeCashDrops()
     fun observeChatMessages(): Flow<List<ChatMessageRecord>> = syncManager.observeChatMessages()
     fun observeLocalChatMessages(): Flow<List<ChatEntity>> = localDb.chatDao().observeAll()
+    fun observeLiveRemoteVehicles(): Flow<List<FleetVehicleEntity>> = syncManager.observeLiveVehicles()
+    fun observeLiveRemoteTrips(isOwner: Boolean): Flow<List<FleetTripEntity>> = syncManager.observeLiveActiveTrips(isOwner)
 
     fun isOnline(): Boolean = syncManager.isOnline()
     fun isFirebaseAvailable(): Boolean = syncManager.isFirebaseAvailable()
@@ -627,6 +644,270 @@ class KasaOfflineRepository(
     }
 
     suspend fun getCustomerById(id: Long): CustomerEntity? = localDb.customerDao().getById(id)
+
+    suspend fun ensureDefaultFleetVehicles() {
+        if (localDb.vehicleDao().getAllNow().isNotEmpty()) return
+        val now = TimeUtils.nowMillis()
+        localDb.vehicleDao().insert(
+            FleetVehicleEntity(
+                remoteId = newOutboxRemoteId("veh"),
+                name = "Moto Livraison Kolwezi #1",
+                plateNumber = "LUALABA-01",
+                status = FleetVehicleStatus.IDLE,
+                lastLat = TimeUtils.GOLF_ISTM_LAT,
+                lastLng = TimeUtils.GOLF_ISTM_LNG,
+                lastUpdatedMillis = now,
+                isSynced = false,
+                updatedAt = now
+            )
+        )
+        localDb.vehicleDao().insert(
+            FleetVehicleEntity(
+                remoteId = newOutboxRemoteId("veh"),
+                name = "Camionnette KASA #2",
+                plateNumber = "LUALABA-02",
+                status = FleetVehicleStatus.IDLE,
+                lastLat = -10.7215,
+                lastLng = 25.4790,
+                lastUpdatedMillis = now,
+                isSynced = false,
+                updatedAt = now
+            )
+        )
+    }
+
+    suspend fun saveVehicle(
+        id: Long = 0L,
+        name: String,
+        plateNumber: String,
+        driverUid: String = "",
+        driverName: String = ""
+    ): Result<FleetVehicleEntity> {
+        return try {
+            val cleanName = name.trim()
+            require(cleanName.isNotBlank()) { "Nom du véhicule requis" }
+            val now = TimeUtils.nowMillis()
+            val previous = if (id > 0L) localDb.vehicleDao().getById(id) else null
+            val entity = FleetVehicleEntity(
+                id = id,
+                remoteId = previous?.remoteId?.ifBlank { null } ?: newOutboxRemoteId("veh"),
+                name = cleanName,
+                plateNumber = plateNumber.trim(),
+                driverUid = driverUid.ifBlank { previous?.driverUid.orEmpty() },
+                driverName = driverName.trim().ifBlank { previous?.driverName.orEmpty() },
+                status = previous?.status ?: FleetVehicleStatus.IDLE,
+                lastLat = previous?.lastLat ?: TimeUtils.GOLF_ISTM_LAT,
+                lastLng = previous?.lastLng ?: TimeUtils.GOLF_ISTM_LNG,
+                speedKmh = previous?.speedKmh ?: 0.0,
+                lastUpdatedMillis = previous?.lastUpdatedMillis ?: now,
+                isSynced = false,
+                updatedAt = now
+            )
+            val finalId = if (id == 0L) localDb.vehicleDao().insert(entity) else {
+                localDb.vehicleDao().update(entity)
+                id
+            }
+            Result.success(entity.copy(id = finalId))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startConsentedTrip(
+        userId: String,
+        userName: String,
+        vehicleId: Long?,
+        consentAcceptedAtMillis: Long,
+        initialLat: Double? = null,
+        initialLng: Double? = null
+    ): Result<FleetTripEntity> {
+        return try {
+            require(consentAcceptedAtMillis > 0L) {
+                "Consentement explicite de l'employé requis avant le suivi GPS"
+            }
+            val now = TimeUtils.nowMillis()
+            val existing = localDb.fleetTripDao().getActiveTrip()
+            if (existing != null) {
+                return Result.success(existing)
+            }
+            val vehicle = vehicleId?.let { localDb.vehicleDao().getById(it) }
+            val tripRemoteId = newOutboxRemoteId("trip")
+            val validInit = initialLat != null && initialLng != null &&
+                com.example.location.FleetAnalytics.isValidCoordinate(initialLat, initialLng)
+            val startLat = if (validInit) initialLat else 0.0
+            val startLng = if (validInit) initialLng else 0.0
+
+            val trip = FleetTripEntity(
+                remoteId = tripRemoteId,
+                userId = userId,
+                userName = userName.trim().ifBlank { "Agent Kolwezi" },
+                vehicleId = vehicle?.id ?: 0L,
+                vehicleName = vehicle?.name ?: "À pied / Terrain",
+                dayKey = TimeUtils.todayKey(now),
+                startMillis = now,
+                endMillis = null,
+                status = FleetTripStatus.ACTIVE,
+                totalDistanceKm = 0.0,
+                routePointCount = 0,
+                visitCount = 0,
+                consentAcceptedAtMillis = consentAcceptedAtMillis,
+                startLat = startLat,
+                startLng = startLng,
+                lastLat = startLat,
+                lastLng = startLng,
+                isSynced = false,
+                updatedAt = now
+            )
+            val tripId = localDb.fleetTripDao().insert(trip)
+            val createdTrip = trip.copy(id = tripId)
+
+            if (vehicle != null) {
+                localDb.vehicleDao().update(
+                    vehicle.copy(
+                        driverUid = userId,
+                        driverName = createdTrip.userName,
+                        status = FleetVehicleStatus.ON_TRIP,
+                        lastLat = if (validInit) startLat else vehicle.lastLat,
+                        lastLng = if (validInit) startLng else vehicle.lastLng,
+                        lastUpdatedMillis = now,
+                        updatedAt = now,
+                        isSynced = false
+                    )
+                )
+            }
+
+            if (validInit) {
+                localDb.gpsRoutePointDao().insertRoutePointAndUpdateTrip(
+                    point = GpsRoutePointEntity(
+                        remoteId = newOutboxRemoteId("pt"),
+                        tripId = tripId,
+                        tripRemoteId = tripRemoteId,
+                        userId = userId,
+                        lat = startLat,
+                        lng = startLng,
+                        accuracyMeters = 10f,
+                        recordedAtMillis = now,
+                        dayKey = createdTrip.dayKey,
+                        isSynced = false
+                    ),
+                    speedKmh = 0.0,
+                    tripDao = localDb.fleetTripDao(),
+                    vehicleDao = localDb.vehicleDao()
+                )
+            }
+            Result.success(localDb.fleetTripDao().getById(tripId) ?: createdTrip)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun stopActiveTrip(): Result<FleetTripEntity?> {
+        return try {
+            val active = localDb.fleetTripDao().getActiveTrip() ?: return Result.success(null)
+            val now = TimeUtils.nowMillis()
+            val completed = active.copy(
+                status = FleetTripStatus.COMPLETED,
+                endMillis = now.coerceAtLeast(active.startMillis),
+                updatedAt = now,
+                isSynced = false
+            )
+            localDb.fleetTripDao().update(completed)
+            if (active.vehicleId > 0L) {
+                localDb.vehicleDao().getById(active.vehicleId)?.let { veh ->
+                    localDb.vehicleDao().update(
+                        veh.copy(
+                            status = FleetVehicleStatus.IDLE,
+                            speedKmh = 0.0,
+                            lastUpdatedMillis = now,
+                            updatedAt = now,
+                            isSynced = false
+                        )
+                    )
+                }
+            }
+            Result.success(completed)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkInCustomerVisit(
+        customer: CustomerEntity,
+        userId: String,
+        userName: String,
+        lat: Double,
+        lng: Double,
+        note: String = ""
+    ): Result<CustomerVisitEntity> {
+        return try {
+            require(com.example.location.FleetAnalytics.isValidCoordinate(lat, lng)) {
+                "Coordonnées GPS invalides"
+            }
+            val now = TimeUtils.nowMillis()
+            val activeTrip = localDb.fleetTripDao().getActiveTrip()
+            val distanceMeters = TimeUtils.distanceKm(lat, lng, customer.gpsLat, customer.gpsLng) * 1000.0
+            val visit = CustomerVisitEntity(
+                remoteId = newOutboxRemoteId("visit"),
+                tripId = activeTrip?.id ?: 0L,
+                userId = userId,
+                userName = userName.trim().ifBlank { "Agent Kolwezi" },
+                customerId = customer.id,
+                customerRemoteId = customer.remoteId,
+                customerName = customer.name,
+                customerZone = customer.zone.ifBlank { OperationalAnalytics.extractCustomerZone(customer.address) },
+                checkInLat = lat,
+                checkInLng = lng,
+                arrivalMillis = now,
+                distanceFromCustomerMeters = distanceMeters,
+                outcome = VisitOutcome.IN_PROGRESS,
+                note = note.trim(),
+                dayKey = TimeUtils.todayKey(now),
+                isSynced = false,
+                updatedAt = now
+            )
+            val id = localDb.customerVisitDao().insert(visit)
+            if (activeTrip != null) {
+                localDb.fleetTripDao().update(
+                    activeTrip.copy(
+                        visitCount = activeTrip.visitCount + 1,
+                        updatedAt = now,
+                        isSynced = false
+                    )
+                )
+            }
+            Result.success(visit.copy(id = id))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkOutCustomerVisit(
+        visitId: Long,
+        lat: Double,
+        lng: Double,
+        outcome: String,
+        note: String
+    ): Result<CustomerVisitEntity> {
+        return try {
+            val visit = localDb.customerVisitDao().getById(visitId)
+                ?: throw IllegalStateException("Visite client introuvable")
+            val now = TimeUtils.nowMillis()
+            val safeOutcome = if (outcome in VisitOutcome.COMPLETED_OPTIONS) outcome else VisitOutcome.FOLLOW_UP
+            val updated = visit.copy(
+                checkOutLat = lat.takeIf { com.example.location.FleetAnalytics.isValidCoordinate(it, lng) } ?: visit.checkInLat,
+                checkOutLng = lng.takeIf { com.example.location.FleetAnalytics.isValidCoordinate(lat, it) } ?: visit.checkInLng,
+                departureMillis = now.coerceAtLeast(visit.arrivalMillis),
+                outcome = safeOutcome,
+                note = note.trim().ifBlank { visit.note },
+                updatedAt = now,
+                isSynced = false
+            )
+            localDb.customerVisitDao().update(updated)
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     suspend fun getTodayContextForAi(): TodayBusinessSnapshot {
         val today = TimeUtils.todayKey()

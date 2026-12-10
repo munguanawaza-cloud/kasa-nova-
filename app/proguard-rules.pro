@@ -30,3 +30,4 @@
 -keep class * extends androidx.work.CoroutineWorker { *; }
 -keep class androidx.work.** { *; }
 -keep class com.example.data.sync.** { *; }
+-keep class com.example.location.** { *; }

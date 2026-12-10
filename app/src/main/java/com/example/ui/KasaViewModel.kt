@@ -18,8 +18,13 @@ import com.example.data.local.CurrencyCode
 import com.example.data.local.CurrencyExchangeEntity
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
+import com.example.data.local.CustomerVisitEntity
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.FleetTripEntity
+import com.example.data.local.FleetTripStatus
+import com.example.data.local.FleetVehicleEntity
+import com.example.data.local.GpsRoutePointEntity
 import com.example.data.local.InstallmentScheduleEntity
 import com.example.data.local.KasaDatabase
 import com.example.data.local.PaymentChannel
@@ -35,9 +40,12 @@ import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
 import com.example.data.sync.KasaSyncScheduler
+import com.example.location.FleetLocationService
+import com.example.location.FleetTrackingController
 import com.example.scan.Confirmed
 import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -144,7 +152,14 @@ data class KasaUiState(
     val reconciliations: List<CashReconciliationRecord> = emptyList(),
     val financialSummary: FinancialSummary = FinancialSummary(),
     val lastSyncAtMillis: Long = 0L,
-    val errorLogsPreview: String = ""
+    val errorLogsPreview: String = "",
+    val vehicles: List<FleetVehicleEntity> = emptyList(),
+    val fleetTrips: List<FleetTripEntity> = emptyList(),
+    val gpsRoutePoints: List<GpsRoutePointEntity> = emptyList(),
+    val customerVisits: List<CustomerVisitEntity> = emptyList(),
+    val isFleetTrackingActive: Boolean = false,
+    val isFleetServiceRunning: Boolean = false,
+    val selectedFleetDayKey: String = TimeUtils.todayKey()
 ) {
     val isOwnerActionRestricted: Boolean
         get() = isPendingApproval ||
@@ -165,6 +180,10 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
     private var cashDropStreamJob: Job? = null
     private var chatStreamJob: Job? = null
+    private var liveFleetVehiclesJob: Job? = null
+    private var liveFleetTripsJob: Job? = null
+    private val remoteVehiclesFlow = MutableStateFlow<List<FleetVehicleEntity>>(emptyList())
+    private val remoteTripsFlow = MutableStateFlow<List<FleetTripEntity>>(emptyList())
 
     init {
         CrashReporter.setUserContext(
@@ -174,6 +193,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         )
         observeLocalLedgers()
         observeExtendedLedgerStreams()
+        observeFleetStreams()
         observeOperationalMetrics()
         observeCloudStreams()
         refreshCloudStatus()
@@ -308,13 +328,17 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         activeSales.count { it.customerSource == src }
                     }
 
-                    val unsynced = customers.count { !it.isSynced } +
+                    val ledgerUnsynced = customers.count { !it.isSynced } +
                         products.count { !it.isSynced } +
                         sales.count { !it.isSynced } +
                         payments.count { !it.isSynced } +
                         expenses.count { !it.isSynced }
 
                     _uiState.update { current ->
+                        val fleetUnsynced = current.vehicles.count { !it.isSynced } +
+                            current.fleetTrips.count { !it.isSynced } +
+                            current.gpsRoutePoints.count { !it.isSynced } +
+                            current.customerVisits.count { !it.isSynced }
                         val summary = FinancialSummary(
                             grossSalesUsd = grossSalesUsdAll,
                             grossSalesCdf = grossSalesCdfAll,
@@ -360,7 +384,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                             netProfitCdf = todayProfitCdf - todayExpensesCdf,
                             salesBySource = sourceMap,
                             lowStockCount = products.count { it.isLowStock },
-                            unsyncedCount = unsynced,
+                            unsyncedCount = ledgerUnsynced + fleetUnsynced,
                             isOnline = repository.isOnline(),
                             financialSummary = summary
                         )
@@ -409,6 +433,95 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 CrashReporter.recordNonFatal("KasaViewModel", "Cloud chat stream error", e)
             }
         }
+        liveFleetVehiclesJob?.cancel()
+        liveFleetVehiclesJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.observeLiveRemoteVehicles()
+                    .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Live vehicles stream skipped: ${err.message}") }
+                    .collect { remote ->
+                        remoteVehiclesFlow.value = remote
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Live vehicles stream error", e)
+            }
+        }
+        val isOwner = _uiState.value.userClaims?.isOwner == true
+        liveFleetTripsJob?.cancel()
+        liveFleetTripsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.observeLiveRemoteTrips(isOwner)
+                    .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Live trips stream skipped: ${err.message}") }
+                    .collect { remote ->
+                        remoteTripsFlow.value = remote
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Live trips stream error", e)
+            }
+        }
+    }
+
+    private fun observeFleetStreams() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repository.ensureDefaultFleetVehicles() }
+            try {
+                val fleetLocalStreams = combine(
+                    repository.observeVehicles(),
+                    repository.observeFleetTrips(),
+                    repository.observeGpsRoutePoints(),
+                    repository.observeCustomerVisits()
+                ) { vehicles, trips, points, visits ->
+                    Quad(vehicles, trips, points, visits)
+                }
+                combine(
+                    fleetLocalStreams,
+                    remoteVehiclesFlow,
+                    remoteTripsFlow,
+                    FleetLocationService.isTrackingRunning
+                ) { localQuad, remoteVehicles, remoteTrips, serviceRunning ->
+                    val mergedVehicles = mergeFleetVehicles(localQuad.a, remoteVehicles)
+                    val mergedTrips = mergeFleetTrips(localQuad.b, remoteTrips)
+                    Quad(
+                        mergedVehicles,
+                        mergedTrips,
+                        localQuad.c,
+                        localQuad.d to serviceRunning
+                    )
+                }.catch { err ->
+                    CrashReporter.recordNonFatal("KasaViewModel", "Fleet stream observation error", err)
+                }.collect { (vehicles, trips, points, visitsAndService) ->
+                    val (visits, serviceRunning) = visitsAndService
+                    val localActiveTrip = trips.any { it.status == FleetTripStatus.ACTIVE }
+                    _uiState.update { current ->
+                        val ledgerUnsynced = current.customers.count { !it.isSynced } +
+                            current.products.count { !it.isSynced } +
+                            current.sales.count { !it.isSynced } +
+                            current.payments.count { !it.isSynced } +
+                            current.expenses.count { !it.isSynced }
+                        val fleetUnsynced = vehicles.count { !it.isSynced } +
+                            trips.count { !it.isSynced } +
+                            points.count { !it.isSynced } +
+                            visits.count { !it.isSynced }
+                        current.copy(
+                            vehicles = vehicles,
+                            fleetTrips = trips,
+                            gpsRoutePoints = points,
+                            customerVisits = visits,
+                            isFleetTrackingActive = localActiveTrip,
+                            isFleetServiceRunning = serviceRunning,
+                            unsyncedCount = ledgerUnsynced + fleetUnsynced
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Failed observing fleet streams", e)
+            }
+        }
     }
 
     private fun scheduleBackgroundSync() {
@@ -425,6 +538,12 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         cashDropStreamJob = null
         chatStreamJob?.cancel()
         chatStreamJob = null
+        liveFleetVehiclesJob?.cancel()
+        liveFleetVehiclesJob = null
+        liveFleetTripsJob?.cancel()
+        liveFleetTripsJob = null
+        remoteVehiclesFlow.value = emptyList()
+        remoteTripsFlow.value = emptyList()
         KasaSyncScheduler.cancelAllSyncWork(getApplication())
         com.example.auth.UserClaimsManager.clearCachedClaims(getApplication())
         CrashReporter.setUserContext(uid = null)
@@ -1574,7 +1693,291 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSelectedFleetDayKey(dayKey: String) {
+        if (dayKey.isNotBlank()) {
+            _uiState.update { it.copy(selectedFleetDayKey = dayKey) }
+        }
+    }
+
+    fun saveVehicle(id: Long = 0L, name: String, plateNumber: String) {
+        if (isVerifiedAgentLocked()) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            showBanner(strings.ownerOnlyActionNotice)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repository.saveVehicle(
+                id = id,
+                name = name,
+                plateNumber = plateNumber
+            )
+            res.onSuccess { veh ->
+                val isArabic = _uiState.value.language == AppLanguage.AR
+                _uiState.update {
+                    it.copy(
+                        greenToastMessage = if (isArabic) {
+                            "تم حفظ المركبة: ${veh.name}"
+                        } else {
+                            "Véhicule enregistré : ${veh.name}"
+                        }
+                    )
+                }
+                scheduleBackgroundSync()
+            }
+            res.onFailure { err ->
+                showBanner(err.localizedMessage ?: "Erreur véhicule")
+            }
+        }
+    }
+
+    fun startTrackedWorkSession(
+        vehicleId: Long?,
+        consentAcceptedAtMillis: Long,
+        initialLat: Double? = null,
+        initialLng: Double? = null
+    ) {
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        if (consentAcceptedAtMillis <= 0L) {
+            showBanner(
+                if (isArabic) "موافقة الموظف الصريحة مطلوبة قبل بدء التتبع."
+                else "Autorisation explicite de l'employé requise avant le suivi GPS."
+            )
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val uid = resolveCurrentActorUid()
+                val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { null } ?: "Agent Kolwezi"
+                val role = _uiState.value.userClaims?.role ?: "agent"
+                val today = TimeUtils.todayKey()
+                if (operationalStore.getActiveShift(today) == null) {
+                    operationalStore.checkIn(userName = actor, role = role)
+                }
+                val result = repository.startConsentedTrip(
+                    userId = uid,
+                    userName = actor,
+                    vehicleId = vehicleId,
+                    consentAcceptedAtMillis = consentAcceptedAtMillis,
+                    initialLat = initialLat,
+                    initialLng = initialLng
+                )
+                result.fold(
+                    onSuccess = { trip ->
+                        val serviceStarted = runCatching {
+                            FleetTrackingController.startTrackingService(getApplication(), trip.id)
+                        }.getOrDefault(false)
+                        _uiState.update {
+                            it.copy(
+                                isFleetTrackingActive = true,
+                                greenToastMessage = if (isArabic) {
+                                    if (serviceStarted) "تم تفعيل تتبع GPS لجلسة العمل" else "بدأت جلسة العمل الميداني (بانتظار إشارة GPS)"
+                                } else {
+                                    if (serviceStarted) "Suivi GPS actif pour la session de travail" else "Session démarrée (en attente de signal GPS)"
+                                }
+                            )
+                        }
+                        scheduleBackgroundSync()
+                    },
+                    onFailure = { err ->
+                        showBanner(err.localizedMessage ?: "Erreur démarrage suivi GPS")
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "startTrackedWorkSession failed", e)
+                showBanner(e.localizedMessage ?: "Erreur démarrage suivi GPS")
+            }
+        }
+    }
+
+    fun stopTrackedWorkSession() {
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                runCatching { FleetTrackingController.stopTrackingService(getApplication()) }
+                val res = repository.stopActiveTrip()
+                if (operationalStore.getActiveShift(TimeUtils.todayKey()) != null) {
+                    operationalStore.checkOut()
+                }
+                res.fold(
+                    onSuccess = { trip ->
+                        val kmText = String.format(Locale.US, "%.2f", trip?.totalDistanceKm ?: 0.0)
+                        _uiState.update {
+                            it.copy(
+                                isFleetTrackingActive = false,
+                                isFleetServiceRunning = false,
+                                greenToastMessage = if (isArabic) {
+                                    "تم إيقاف التتبع · المسافة المسجلة: $kmText كم"
+                                } else {
+                                    "Suivi GPS arrêté · Distance : $kmText km"
+                                }
+                            )
+                        }
+                        scheduleBackgroundSync()
+                    },
+                    onFailure = { err ->
+                        showBanner(err.localizedMessage ?: "Erreur arrêt suivi GPS")
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "stopTrackedWorkSession failed", e)
+                showBanner(e.localizedMessage ?: "Erreur arrêt suivi GPS")
+            }
+        }
+    }
+
+    fun checkInCustomerVisit(
+        customer: CustomerEntity,
+        lat: Double,
+        lng: Double,
+        note: String = ""
+    ) {
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        viewModelScope.launch(Dispatchers.IO) {
+            val uid = resolveCurrentActorUid()
+            val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { null } ?: "Agent Kolwezi"
+            val res = repository.checkInCustomerVisit(
+                customer = customer,
+                userId = uid,
+                userName = actor,
+                lat = lat,
+                lng = lng,
+                note = note
+            )
+            res.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            greenToastMessage = if (isArabic) {
+                                "تم تسجيل الوصول عند ${customer.name}"
+                            } else {
+                                "Arrivée enregistrée chez ${customer.name}"
+                            }
+                        )
+                    }
+                    scheduleBackgroundSync()
+                },
+                onFailure = { err ->
+                    showBanner(err.localizedMessage ?: "Erreur check-in client")
+                }
+            )
+        }
+    }
+
+    fun checkOutCustomerVisit(
+        visitId: Long,
+        lat: Double,
+        lng: Double,
+        outcome: String,
+        note: String
+    ) {
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repository.checkOutCustomerVisit(
+                visitId = visitId,
+                lat = lat,
+                lng = lng,
+                outcome = outcome,
+                note = note
+            )
+            res.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            greenToastMessage = if (isArabic) {
+                                "تم تسجيل المغادرة وإغلاق الزيارة"
+                            } else {
+                                "Départ enregistré · Visite clôturée"
+                            }
+                        )
+                    }
+                    scheduleBackgroundSync()
+                },
+                onFailure = { err ->
+                    showBanner(err.localizedMessage ?: "Erreur check-out client")
+                }
+            )
+        }
+    }
+
+    private fun resolveCurrentActorUid(): String =
+        runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }
+            .getOrNull()
+            .orEmpty()
+            .ifBlank { "local_agent" }
+
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+}
+
+internal fun mergeFleetVehicles(
+    local: List<FleetVehicleEntity>,
+    remote: List<FleetVehicleEntity>
+): List<FleetVehicleEntity> {
+    if (remote.isEmpty()) return local
+    val merged = LinkedHashMap<String, FleetVehicleEntity>()
+    local.forEach { v ->
+        val key = v.remoteId.ifBlank { "local_${v.id}" }
+        merged[key] = v
+    }
+    remote.forEach { r ->
+        val key = r.remoteId.ifBlank { "remote_${r.name}_${r.plateNumber}" }
+        val existing = merged[key]
+        if (existing == null) {
+            merged[key] = r
+        } else if (existing.isSynced || r.updatedAt > existing.updatedAt) {
+            merged[key] = existing.copy(
+                driverUid = r.driverUid.ifBlank { existing.driverUid },
+                driverName = r.driverName.ifBlank { existing.driverName },
+                status = r.status,
+                lastLat = r.lastLat,
+                lastLng = r.lastLng,
+                speedKmh = r.speedKmh,
+                lastUpdatedMillis = maxOf(existing.lastUpdatedMillis, r.lastUpdatedMillis),
+                updatedAt = maxOf(existing.updatedAt, r.updatedAt)
+            )
+        }
+    }
+    return merged.values.sortedBy {
+        when (it.status) {
+            com.example.data.local.FleetVehicleStatus.ON_TRIP -> 0
+            com.example.data.local.FleetVehicleStatus.IDLE -> 1
+            else -> 2
+        }
+    }
+}
+
+internal fun mergeFleetTrips(
+    local: List<FleetTripEntity>,
+    remote: List<FleetTripEntity>
+): List<FleetTripEntity> {
+    if (remote.isEmpty()) return local
+    val merged = LinkedHashMap<String, FleetTripEntity>()
+    local.forEach { t ->
+        val key = t.remoteId.ifBlank { "local_${t.id}" }
+        merged[key] = t
+    }
+    remote.forEach { r ->
+        val key = r.remoteId.ifBlank { "remote_${r.userId}_${r.startMillis}" }
+        val existing = merged[key]
+        if (existing == null) {
+            merged[key] = r
+        } else if (existing.isSynced || r.updatedAt > existing.updatedAt) {
+            merged[key] = existing.copy(
+                status = r.status,
+                endMillis = r.endMillis ?: existing.endMillis,
+                totalDistanceKm = maxOf(existing.totalDistanceKm, r.totalDistanceKm),
+                routePointCount = maxOf(existing.routePointCount, r.routePointCount),
+                visitCount = maxOf(existing.visitCount, r.visitCount),
+                lastLat = if (r.lastLat != 0.0) r.lastLat else existing.lastLat,
+                lastLng = if (r.lastLng != 0.0) r.lastLng else existing.lastLng,
+                updatedAt = maxOf(existing.updatedAt, r.updatedAt)
+            )
+        }
+    }
+    return merged.values.sortedByDescending { it.startMillis }
 }
 
 internal fun mergeChatRecords(

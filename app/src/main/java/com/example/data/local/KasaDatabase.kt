@@ -53,9 +53,13 @@ class KasaTransactionConverters {
         StockMovementEntity::class,
         InstallmentScheduleEntity::class,
         CurrencyExchangeEntity::class,
-        SupplierDebtEntity::class
+        SupplierDebtEntity::class,
+        FleetVehicleEntity::class,
+        FleetTripEntity::class,
+        GpsRoutePointEntity::class,
+        CustomerVisitEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 @TypeConverters(KasaTransactionConverters::class)
@@ -73,6 +77,10 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun installmentScheduleDao(): InstallmentScheduleDao
     abstract fun currencyExchangeDao(): CurrencyExchangeDao
     abstract fun supplierDebtDao(): SupplierDebtDao
+    abstract fun vehicleDao(): VehicleDao
+    abstract fun fleetTripDao(): FleetTripDao
+    abstract fun gpsRoutePointDao(): GpsRoutePointDao
+    abstract fun customerVisitDao(): CustomerVisitDao
 
     companion object {
         const val DB_NAME = "kasa_nova_offline.db"
@@ -87,6 +95,7 @@ abstract class KasaDatabase : RoomDatabase() {
         val MIGRATION_5_6: Migration = nonDestructiveMigration(5, 6)
         val MIGRATION_6_7: Migration = nonDestructiveMigration(6, 7)
         val MIGRATION_7_8: Migration = nonDestructiveMigration(7, 8)
+        val MIGRATION_8_9: Migration = nonDestructiveMigration(8, 9)
 
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -95,7 +104,8 @@ abstract class KasaDatabase : RoomDatabase() {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
         )
 
         private fun nonDestructiveMigration(startVersion: Int, endVersion: Int): Migration {
@@ -291,6 +301,92 @@ abstract class KasaDatabase : RoomDatabase() {
                     "due_date" to "INTEGER NOT NULL DEFAULT 0",
                     "status" to "TEXT NOT NULL DEFAULT 'ACTIVE'",
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `vehicles` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `name` TEXT NOT NULL, `plate_number` TEXT NOT NULL, `driver_uid` TEXT NOT NULL, `driver_name` TEXT NOT NULL, `status` TEXT NOT NULL, `last_lat` REAL NOT NULL, `last_lng` REAL NOT NULL, `speed_kmh` REAL NOT NULL, `last_updated_millis` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "vehicles",
+                mapOf(
+                    "remote_id" to "TEXT NOT NULL DEFAULT ''",
+                    "plate_number" to "TEXT NOT NULL DEFAULT ''",
+                    "driver_uid" to "TEXT NOT NULL DEFAULT ''",
+                    "driver_name" to "TEXT NOT NULL DEFAULT ''",
+                    "status" to "TEXT NOT NULL DEFAULT 'IDLE'",
+                    "last_lat" to "REAL NOT NULL DEFAULT -10.7167",
+                    "last_lng" to "REAL NOT NULL DEFAULT 25.4667",
+                    "speed_kmh" to "REAL NOT NULL DEFAULT 0.0",
+                    "last_updated_millis" to "INTEGER NOT NULL DEFAULT 0",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0",
+                    "updated_at" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `fleet_trips` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `user_id` TEXT NOT NULL, `user_name` TEXT NOT NULL, `vehicle_id` INTEGER NOT NULL, `vehicle_name` TEXT NOT NULL, `day_key` TEXT NOT NULL, `start_millis` INTEGER NOT NULL, `end_millis` INTEGER, `status` TEXT NOT NULL, `total_distance_km` REAL NOT NULL, `route_point_count` INTEGER NOT NULL, `visit_count` INTEGER NOT NULL, `consent_accepted_at_millis` INTEGER NOT NULL, `start_lat` REAL NOT NULL, `start_lng` REAL NOT NULL, `last_lat` REAL NOT NULL, `last_lng` REAL NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "fleet_trips",
+                mapOf(
+                    "remote_id" to "TEXT NOT NULL DEFAULT ''",
+                    "user_id" to "TEXT NOT NULL DEFAULT ''",
+                    "user_name" to "TEXT NOT NULL DEFAULT ''",
+                    "vehicle_id" to "INTEGER NOT NULL DEFAULT 0",
+                    "vehicle_name" to "TEXT NOT NULL DEFAULT ''",
+                    "end_millis" to "INTEGER",
+                    "status" to "TEXT NOT NULL DEFAULT 'ACTIVE'",
+                    "total_distance_km" to "REAL NOT NULL DEFAULT 0.0",
+                    "route_point_count" to "INTEGER NOT NULL DEFAULT 0",
+                    "visit_count" to "INTEGER NOT NULL DEFAULT 0",
+                    "consent_accepted_at_millis" to "INTEGER NOT NULL DEFAULT 0",
+                    "start_lat" to "REAL NOT NULL DEFAULT 0.0",
+                    "start_lng" to "REAL NOT NULL DEFAULT 0.0",
+                    "last_lat" to "REAL NOT NULL DEFAULT 0.0",
+                    "last_lng" to "REAL NOT NULL DEFAULT 0.0",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0",
+                    "updated_at" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `gps_route_points` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `trip_id` INTEGER NOT NULL, `trip_remote_id` TEXT NOT NULL, `user_id` TEXT NOT NULL, `lat` REAL NOT NULL, `lng` REAL NOT NULL, `accuracy_meters` REAL NOT NULL, `speed_mps` REAL NOT NULL, `bearing` REAL NOT NULL, `segment_distance_km` REAL NOT NULL, `recorded_at_millis` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "gps_route_points",
+                mapOf(
+                    "remote_id" to "TEXT NOT NULL DEFAULT ''",
+                    "trip_remote_id" to "TEXT NOT NULL DEFAULT ''",
+                    "user_id" to "TEXT NOT NULL DEFAULT ''",
+                    "accuracy_meters" to "REAL NOT NULL DEFAULT 0.0",
+                    "speed_mps" to "REAL NOT NULL DEFAULT 0.0",
+                    "bearing" to "REAL NOT NULL DEFAULT 0.0",
+                    "segment_distance_km" to "REAL NOT NULL DEFAULT 0.0",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `customer_visits` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `trip_id` INTEGER NOT NULL, `user_id` TEXT NOT NULL, `user_name` TEXT NOT NULL, `customer_id` INTEGER NOT NULL, `customer_remote_id` TEXT NOT NULL, `customer_name` TEXT NOT NULL, `customer_zone` TEXT NOT NULL, `check_in_lat` REAL NOT NULL, `check_in_lng` REAL NOT NULL, `check_out_lat` REAL, `check_out_lng` REAL, `arrival_millis` INTEGER NOT NULL, `departure_millis` INTEGER, `distance_from_customer_meters` REAL NOT NULL, `outcome` TEXT NOT NULL, `note` TEXT NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL)"
+            )
+            addMissingColumns(
+                db, "customer_visits",
+                mapOf(
+                    "remote_id" to "TEXT NOT NULL DEFAULT ''",
+                    "trip_id" to "INTEGER NOT NULL DEFAULT 0",
+                    "user_id" to "TEXT NOT NULL DEFAULT ''",
+                    "user_name" to "TEXT NOT NULL DEFAULT ''",
+                    "customer_remote_id" to "TEXT NOT NULL DEFAULT ''",
+                    "customer_zone" to "TEXT NOT NULL DEFAULT ''",
+                    "check_out_lat" to "REAL",
+                    "check_out_lng" to "REAL",
+                    "departure_millis" to "INTEGER",
+                    "distance_from_customer_meters" to "REAL NOT NULL DEFAULT 0.0",
+                    "outcome" to "TEXT NOT NULL DEFAULT 'IN_PROGRESS'",
+                    "note" to "TEXT NOT NULL DEFAULT ''",
+                    "is_synced" to "INTEGER NOT NULL DEFAULT 0",
+                    "updated_at" to "INTEGER NOT NULL DEFAULT 0"
                 )
             )
         }

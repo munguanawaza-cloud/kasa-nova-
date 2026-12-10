@@ -12,4 +12,10 @@
     <string name="strict_rule_badge">USD &amp; CDF Strictly Separated · Promises Excluded</string>
     <string name="load_kolwezi_starter">Load Kolwezi Sample Workspace</string>
     <string name="ai_readonly_notice">KASA AI is strictly read-only: analysis &amp; FR/AR drafts only (cannot alter balances or contracts).</string>
+    <string name="fleet_tracking_title">Fleet &amp; Field GPS Tracking</string>
+    <string name="fleet_tab_map">Live Map &amp; Fleet</string>
+    <string name="fleet_tab_session">Work Session &amp; Visits</string>
+    <string name="fleet_tab_reports">Routes &amp; Reports</string>
+    <string name="fleet_consent_title">Employee GPS Tracking Authorization</string>
+    <string name="fleet_maps_key_notice">Configure MAPS_API_KEY in AI Studio Secrets for interactive Google Maps tiles. Tactical Kolwezi radar remains active offline.</string>
 </resources>

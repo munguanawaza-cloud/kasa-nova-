@@ -220,6 +220,69 @@ service cloud.firestore {
         allow read: if isOwner(shopId);
         allow write: if false; // Cloud Functions only
       }
+
+      // Fleet Vehicles: shop members read; owner full write; assigned/unassigned agent may update own driverUid telemetry
+      match /vehicles/{vehicleId} {
+        allow read: if isShopMember(shopId);
+        allow create: if isOwner(shopId) || (
+          isAgent(shopId)
+          && request.resource.data.driverUid == request.auth.uid
+          && request.resource.data.lastLat is number && request.resource.data.lastLat >= -90 && request.resource.data.lastLat <= 90
+          && request.resource.data.lastLng is number && request.resource.data.lastLng >= -180 && request.resource.data.lastLng <= 180
+        );
+        allow update: if isOwner(shopId) || (
+          isAgent(shopId)
+          && request.resource.data.driverUid == request.auth.uid
+          && (resource.data.driverUid == '' || resource.data.driverUid == request.auth.uid)
+          && request.resource.data.lastLat is number && request.resource.data.lastLat >= -90 && request.resource.data.lastLat <= 90
+          && request.resource.data.lastLng is number && request.resource.data.lastLng >= -180 && request.resource.data.lastLng <= 180
+        );
+        allow delete: if isOwner(shopId);
+      }
+
+      // Fleet Trips: owner reads all; agent reads/writes only own consented trips; consentAcceptedAtMillis > 0 mandatory
+      match /fleet_trips/{tripId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.consentAcceptedAtMillis is number
+          && request.resource.data.consentAcceptedAtMillis > 0;
+        allow update: if isOwner(shopId) || (
+          isAgent(shopId)
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.consentAcceptedAtMillis == resource.data.consentAcceptedAtMillis
+          && request.resource.data.consentAcceptedAtMillis > 0
+        );
+        allow delete: if isOwner(shopId);
+      }
+
+      // GPS Route Points: owner reads all; agent reads/creates only own valid lat/lng points
+      match /gps_route_points/{pointId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
+          && request.resource.data.lng is number && request.resource.data.lng >= -180 && request.resource.data.lng <= 180;
+        allow update, delete: if isOwner(shopId);
+      }
+
+      // Customer Visits Check-in / Check-out: owner reads all; agent reads/writes only own visits
+      match /customer_visits/{visitId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.arrivalMillis is number && request.resource.data.arrivalMillis > 0
+          && request.resource.data.checkInLat is number && request.resource.data.checkInLat >= -90 && request.resource.data.checkInLat <= 90
+          && request.resource.data.checkInLng is number && request.resource.data.checkInLng >= -180 && request.resource.data.checkInLng <= 180;
+        allow update: if isOwner(shopId) || (
+          isAgent(shopId)
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.arrivalMillis == resource.data.arrivalMillis
+        );
+        allow delete: if isOwner(shopId);
+      }
     }
   }
 }

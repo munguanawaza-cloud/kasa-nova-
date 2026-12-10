@@ -15,8 +15,14 @@ import com.example.data.local.CurrencyExchangeEntity
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.CustomerStatus
+import com.example.data.local.CustomerVisitEntity
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.FleetTripEntity
+import com.example.data.local.FleetTripStatus
+import com.example.data.local.FleetVehicleEntity
+import com.example.data.local.FleetVehicleStatus
+import com.example.data.local.GpsRoutePointEntity
 import com.example.data.local.KasaDatabase
 import com.example.data.local.PaymentEntity
 import com.example.data.local.ProductCategory
@@ -26,6 +32,7 @@ import com.example.data.local.SaleType
 import com.example.data.local.StockMovementEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierDebtStatus
+import com.example.data.local.VisitOutcome
 import com.example.data.local.WorkShiftEntity
 import com.example.utils.TimeUtils
 import com.google.firebase.FirebaseApp
@@ -103,13 +110,19 @@ data class SyncReport(
     val syncedCurrencyExchanges: Int = 0,
     val syncedStockMovements: Int = 0,
     val syncedSupplierDebts: Int = 0,
+    val syncedVehicles: Int = 0,
+    val syncedFleetTrips: Int = 0,
+    val syncedRoutePoints: Int = 0,
+    val syncedCustomerVisits: Int = 0,
     val pulledRemoteRecords: Int = 0,
     val syncedAtMillis: Long = System.currentTimeMillis()
 ) {
     val totalSynced: Int
         get() = syncedCustomers + syncedProducts + syncedSales + syncedPayments + syncedExpenses +
             syncedChatMessages + syncedWorkShifts + syncedReconciliations +
-            syncedCurrencyExchanges + syncedStockMovements + syncedSupplierDebts + pulledRemoteRecords
+            syncedCurrencyExchanges + syncedStockMovements + syncedSupplierDebts +
+            syncedVehicles + syncedFleetTrips + syncedRoutePoints + syncedCustomerVisits +
+            pulledRemoteRecords
 }
 
 /**
@@ -865,6 +878,156 @@ class FirebaseSyncManager(
                     }
                 }
 
+                var syncedVehiclesCount = 0
+                val unsyncedVehicles = localDb.vehicleDao().getUnsynced()
+                for (veh in unsyncedVehicles) {
+                    if (!isOwner && veh.driverUid.isNotBlank() && veh.driverUid != user.uid) continue
+                    val effectiveDriverUid = if (!isOwner && veh.driverUid.isBlank()) user.uid else veh.driverUid
+                    val docId = veh.remoteId.ifBlank { "veh_${veh.id}" }
+                    val docRef = shopDoc.collection("vehicles").document(docId)
+                    currentPath = docRef.path
+                    val payload = mapOf(
+                        "userId" to user.uid,
+                        "localId" to veh.id,
+                        "remoteId" to docId,
+                        "name" to veh.name.take(100),
+                        "plateNumber" to veh.plateNumber.take(40),
+                        "driverUid" to effectiveDriverUid,
+                        "driverName" to veh.driverName.take(100),
+                        "status" to if (veh.status in FleetVehicleStatus.ALL) veh.status else FleetVehicleStatus.IDLE,
+                        "lastLat" to veh.lastLat.coerceIn(-90.0, 90.0),
+                        "lastLng" to veh.lastLng.coerceIn(-180.0, 180.0),
+                        "speedKmh" to veh.speedKmh.coerceAtLeast(0.0),
+                        "lastUpdatedMillis" to veh.lastUpdatedMillis,
+                        "updatedAtMillis" to veh.updatedAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docRef.get().await().exists()) {
+                        docRef.update(payload).await()
+                    } else {
+                        docRef.set(payload + ("createdAt" to FieldValue.serverTimestamp())).await()
+                    }
+                    localDb.vehicleDao().markSyncedWithRemoteId(veh.id, docId)
+                    syncedVehiclesCount++
+                }
+
+                var syncedTripsCount = 0
+                val unsyncedTrips = localDb.fleetTripDao().getUnsynced()
+                for (trip in unsyncedTrips) {
+                    if (trip.consentAcceptedAtMillis <= 0L) continue
+                    val docId = trip.remoteId.ifBlank { "trip_${trip.id}" }
+                    val docRef = shopDoc.collection("fleet_trips").document(docId)
+                    currentPath = docRef.path
+                    val ownerOrOwnUid = if (isOwner) trip.userId.ifBlank { user.uid } else user.uid
+                    val payload = mapOf(
+                        "userId" to ownerOrOwnUid,
+                        "localId" to trip.id,
+                        "remoteId" to docId,
+                        "userName" to trip.userName.take(100),
+                        "vehicleId" to trip.vehicleId,
+                        "vehicleName" to trip.vehicleName.take(100),
+                        "dayKey" to trip.dayKey,
+                        "startMillis" to trip.startMillis,
+                        "endMillis" to (trip.endMillis ?: 0L),
+                        "status" to trip.status,
+                        "totalDistanceKm" to trip.totalDistanceKm.coerceAtLeast(0.0),
+                        "routePointCount" to trip.routePointCount,
+                        "visitCount" to trip.visitCount,
+                        "consentAcceptedAtMillis" to trip.consentAcceptedAtMillis,
+                        "startLat" to trip.startLat,
+                        "startLng" to trip.startLng,
+                        "lastLat" to trip.lastLat,
+                        "lastLng" to trip.lastLng,
+                        "updatedAtMillis" to trip.updatedAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docRef.get().await().exists()) {
+                        docRef.update(payload).await()
+                    } else {
+                        docRef.set(payload + ("createdAt" to FieldValue.serverTimestamp())).await()
+                    }
+                    localDb.fleetTripDao().markSyncedWithRemoteId(trip.id, docId)
+                    syncedTripsCount++
+                }
+
+                var syncedPointsCount = 0
+                val unsyncedPoints = localDb.gpsRoutePointDao().getUnsynced()
+                for (pt in unsyncedPoints) {
+                    if (pt.lat !in -90.0..90.0 || pt.lng !in -180.0..180.0) continue
+                    val docId = pt.remoteId.ifBlank { "pt_${pt.id}" }
+                    val docRef = shopDoc.collection("gps_route_points").document(docId)
+                    currentPath = docRef.path
+                    val tripRemote = pt.tripRemoteId.ifBlank {
+                        localDb.fleetTripDao().getById(pt.tripId)?.remoteId.orEmpty()
+                    }
+                    if (!docRef.get().await().exists()) {
+                        docRef.set(
+                            mapOf(
+                                "userId" to user.uid,
+                                "localId" to pt.id,
+                                "remoteId" to docId,
+                                "tripId" to pt.tripId,
+                                "tripRemoteId" to tripRemote,
+                                "lat" to pt.lat,
+                                "lng" to pt.lng,
+                                "accuracyMeters" to pt.accuracyMeters.toDouble(),
+                                "speedMps" to pt.speedMps.toDouble(),
+                                "bearing" to pt.bearing.toDouble(),
+                                "segmentDistanceKm" to pt.segmentDistanceKm,
+                                "recordedAtMillis" to pt.recordedAtMillis,
+                                "dayKey" to pt.dayKey,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    localDb.gpsRoutePointDao().markSyncedWithRemoteId(pt.id, docId)
+                    syncedPointsCount++
+                }
+
+                var syncedVisitsCount = 0
+                val unsyncedVisits = localDb.customerVisitDao().getUnsynced()
+                for (visit in unsyncedVisits) {
+                    if (visit.arrivalMillis <= 0L) continue
+                    val docId = visit.remoteId.ifBlank { "visit_${visit.id}" }
+                    val docRef = shopDoc.collection("customer_visits").document(docId)
+                    currentPath = docRef.path
+                    val ownerOrOwnUid = if (isOwner) visit.userId.ifBlank { user.uid } else user.uid
+                    val payload = mutableMapOf<String, Any>(
+                        "userId" to ownerOrOwnUid,
+                        "localId" to visit.id,
+                        "remoteId" to docId,
+                        "tripId" to visit.tripId,
+                        "userName" to visit.userName.take(100),
+                        "customerId" to visit.customerId,
+                        "customerRemoteId" to visit.customerRemoteId,
+                        "customerName" to visit.customerName.take(120),
+                        "customerZone" to visit.customerZone.take(80),
+                        "checkInLat" to visit.checkInLat.coerceIn(-90.0, 90.0),
+                        "checkInLng" to visit.checkInLng.coerceIn(-180.0, 180.0),
+                        "arrivalMillis" to visit.arrivalMillis,
+                        "distanceFromCustomerMeters" to visit.distanceFromCustomerMeters,
+                        "outcome" to visit.outcome,
+                        "note" to visit.note.take(400),
+                        "dayKey" to visit.dayKey,
+                        "updatedAtMillis" to visit.updatedAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (visit.checkOutLat != null && visit.checkOutLng != null) {
+                        payload["checkOutLat"] = visit.checkOutLat.coerceIn(-90.0, 90.0)
+                        payload["checkOutLng"] = visit.checkOutLng.coerceIn(-180.0, 180.0)
+                    }
+                    if (visit.departureMillis != null) {
+                        payload["departureMillis"] = visit.departureMillis
+                    }
+                    if (docRef.get().await().exists()) {
+                        docRef.update(payload).await()
+                    } else {
+                        docRef.set(payload + ("createdAt" to FieldValue.serverTimestamp())).await()
+                    }
+                    localDb.customerVisitDao().markSyncedWithRemoteId(visit.id, docId)
+                    syncedVisitsCount++
+                }
+
                 val pulledCount = pullRemoteUpdates(shopDoc, user.uid, isOwner)
 
                 val report = SyncReport(
@@ -879,6 +1042,10 @@ class FirebaseSyncManager(
                     syncedCurrencyExchanges = syncedExchangesCount,
                     syncedStockMovements = syncedMovementsCount,
                     syncedSupplierDebts = syncedSupplierDebtsCount,
+                    syncedVehicles = syncedVehiclesCount,
+                    syncedFleetTrips = syncedTripsCount,
+                    syncedRoutePoints = syncedPointsCount,
+                    syncedCustomerVisits = syncedVisitsCount,
                     pulledRemoteRecords = pulledCount,
                     syncedAtMillis = System.currentTimeMillis()
                 )
@@ -1409,6 +1576,347 @@ class FirebaseSyncManager(
             }
         }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull chat_messages skipped: ${err.message}") }
 
+        runCatching {
+            val remoteVehicles = shopDoc.collection("vehicles").get().await()
+            for (doc in remoteVehicles.documents) {
+                val remoteId = doc.getString("remoteId")?.ifBlank { doc.id } ?: doc.id
+                val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: continue
+                val existing = localDb.vehicleDao().findByRemoteId(doc.id)
+                    ?: localDb.vehicleDao().findByRemoteId(remoteId)
+                val remoteUpdated = (doc.get("updatedAtMillis") as? Number)?.toLong()
+                    ?: (doc.get("updatedAt") as? Timestamp)?.toDate()?.time
+                    ?: 0L
+                when (SyncConflictResolver.resolveMutableConflict(existing?.isSynced, existing?.updatedAt ?: 0L, remoteUpdated)) {
+                    ConflictOutcome.INSERT_REMOTE -> {
+                        localDb.vehicleDao().insert(
+                            FleetVehicleEntity(
+                                remoteId = doc.id,
+                                name = name,
+                                plateNumber = doc.getString("plateNumber") ?: "",
+                                driverUid = doc.getString("driverUid") ?: "",
+                                driverName = doc.getString("driverName") ?: "",
+                                status = doc.getString("status") ?: FleetVehicleStatus.IDLE,
+                                lastLat = (doc.get("lastLat") as? Number)?.toDouble() ?: TimeUtils.GOLF_ISTM_LAT,
+                                lastLng = (doc.get("lastLng") as? Number)?.toDouble() ?: TimeUtils.GOLF_ISTM_LNG,
+                                speedKmh = (doc.get("speedKmh") as? Number)?.toDouble() ?: 0.0,
+                                lastUpdatedMillis = (doc.get("lastUpdatedMillis") as? Number)?.toLong() ?: remoteUpdated,
+                                isSynced = true,
+                                updatedAt = remoteUpdated.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.UPDATE_FROM_CLOUD -> if (existing != null) {
+                        localDb.vehicleDao().update(
+                            existing.copy(
+                                name = name,
+                                plateNumber = doc.getString("plateNumber") ?: existing.plateNumber,
+                                driverUid = doc.getString("driverUid") ?: existing.driverUid,
+                                driverName = doc.getString("driverName") ?: existing.driverName,
+                                status = doc.getString("status") ?: existing.status,
+                                lastLat = (doc.get("lastLat") as? Number)?.toDouble() ?: existing.lastLat,
+                                lastLng = (doc.get("lastLng") as? Number)?.toDouble() ?: existing.lastLng,
+                                speedKmh = (doc.get("speedKmh") as? Number)?.toDouble() ?: existing.speedKmh,
+                                lastUpdatedMillis = (doc.get("lastUpdatedMillis") as? Number)?.toLong() ?: existing.lastUpdatedMillis,
+                                updatedAt = remoteUpdated,
+                                isSynced = true,
+                                remoteId = existing.remoteId.ifBlank { doc.id }
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.KEEP_LOCAL -> Unit
+                }
+            }
+        }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull vehicles skipped: ${err.message}") }
+
+        runCatching {
+            val tripQuery = if (isOwner) {
+                shopDoc.collection("fleet_trips")
+            } else {
+                shopDoc.collection("fleet_trips").whereEqualTo("userId", uid)
+            }
+            val remoteTrips = tripQuery.get().await()
+            for (doc in remoteTrips.documents) {
+                val remoteId = doc.getString("remoteId")?.ifBlank { doc.id } ?: doc.id
+                val existing = localDb.fleetTripDao().findByRemoteId(doc.id)
+                    ?: localDb.fleetTripDao().findByRemoteId(remoteId)
+                val remoteUpdated = (doc.get("updatedAtMillis") as? Number)?.toLong()
+                    ?: (doc.get("updatedAt") as? Timestamp)?.toDate()?.time
+                    ?: 0L
+                val endRaw = (doc.get("endMillis") as? Number)?.toLong() ?: 0L
+                val endMillis = if (endRaw > 0L) endRaw else null
+                when (SyncConflictResolver.resolveMutableConflict(existing?.isSynced, existing?.updatedAt ?: 0L, remoteUpdated)) {
+                    ConflictOutcome.INSERT_REMOTE -> {
+                        val startMillis = (doc.get("startMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        localDb.fleetTripDao().insert(
+                            FleetTripEntity(
+                                remoteId = doc.id,
+                                userId = doc.getString("userId") ?: "",
+                                userName = doc.getString("userName") ?: "Agent",
+                                vehicleId = (doc.get("vehicleId") as? Number)?.toLong() ?: 0L,
+                                vehicleName = doc.getString("vehicleName") ?: "",
+                                dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(startMillis),
+                                startMillis = startMillis,
+                                endMillis = endMillis,
+                                status = doc.getString("status") ?: FleetTripStatus.COMPLETED,
+                                totalDistanceKm = (doc.get("totalDistanceKm") as? Number)?.toDouble() ?: 0.0,
+                                routePointCount = (doc.get("routePointCount") as? Number)?.toInt() ?: 0,
+                                visitCount = (doc.get("visitCount") as? Number)?.toInt() ?: 0,
+                                consentAcceptedAtMillis = (doc.get("consentAcceptedAtMillis") as? Number)?.toLong() ?: startMillis,
+                                startLat = (doc.get("startLat") as? Number)?.toDouble() ?: 0.0,
+                                startLng = (doc.get("startLng") as? Number)?.toDouble() ?: 0.0,
+                                lastLat = (doc.get("lastLat") as? Number)?.toDouble() ?: 0.0,
+                                lastLng = (doc.get("lastLng") as? Number)?.toDouble() ?: 0.0,
+                                isSynced = true,
+                                updatedAt = remoteUpdated.takeIf { it > 0L } ?: startMillis
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.UPDATE_FROM_CLOUD -> if (existing != null) {
+                        localDb.fleetTripDao().update(
+                            existing.copy(
+                                endMillis = endMillis ?: existing.endMillis,
+                                status = doc.getString("status") ?: existing.status,
+                                totalDistanceKm = maxOf(existing.totalDistanceKm, (doc.get("totalDistanceKm") as? Number)?.toDouble() ?: 0.0),
+                                routePointCount = maxOf(existing.routePointCount, (doc.get("routePointCount") as? Number)?.toInt() ?: 0),
+                                visitCount = maxOf(existing.visitCount, (doc.get("visitCount") as? Number)?.toInt() ?: 0),
+                                lastLat = (doc.get("lastLat") as? Number)?.toDouble() ?: existing.lastLat,
+                                lastLng = (doc.get("lastLng") as? Number)?.toDouble() ?: existing.lastLng,
+                                updatedAt = remoteUpdated,
+                                isSynced = true,
+                                remoteId = existing.remoteId.ifBlank { doc.id }
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.KEEP_LOCAL -> Unit
+                }
+            }
+        }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull fleet_trips skipped: ${err.message}") }
+
+        runCatching {
+            val ptQuery = if (isOwner) {
+                shopDoc.collection("gps_route_points")
+            } else {
+                shopDoc.collection("gps_route_points").whereEqualTo("userId", uid)
+            }
+            val remotePts = ptQuery.get().await()
+            for (doc in remotePts.documents) {
+                val remoteId = doc.getString("remoteId")?.ifBlank { doc.id } ?: doc.id
+                if (localDb.gpsRoutePointDao().findByRemoteId(doc.id) == null &&
+                    localDb.gpsRoutePointDao().findByRemoteId(remoteId) == null
+                ) {
+                    val lat = (doc.get("lat") as? Number)?.toDouble() ?: continue
+                    val lng = (doc.get("lng") as? Number)?.toDouble() ?: continue
+                    val tripRemoteId = doc.getString("tripRemoteId") ?: ""
+                    val linkedTrip = if (tripRemoteId.isNotBlank()) {
+                        localDb.fleetTripDao().findByRemoteId(tripRemoteId)
+                    } else null
+                    val recordedAt = (doc.get("recordedAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+                    localDb.gpsRoutePointDao().insert(
+                        GpsRoutePointEntity(
+                            remoteId = doc.id,
+                            tripId = linkedTrip?.id ?: ((doc.get("tripId") as? Number)?.toLong() ?: 0L),
+                            tripRemoteId = tripRemoteId,
+                            userId = doc.getString("userId") ?: "",
+                            lat = lat,
+                            lng = lng,
+                            accuracyMeters = (doc.get("accuracyMeters") as? Number)?.toFloat() ?: 0f,
+                            speedMps = (doc.get("speedMps") as? Number)?.toFloat() ?: 0f,
+                            bearing = (doc.get("bearing") as? Number)?.toFloat() ?: 0f,
+                            segmentDistanceKm = (doc.get("segmentDistanceKm") as? Number)?.toDouble() ?: 0.0,
+                            recordedAtMillis = recordedAt,
+                            dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(recordedAt),
+                            isSynced = true
+                        )
+                    )
+                    pulled++
+                }
+            }
+        }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull gps_route_points skipped: ${err.message}") }
+
+        runCatching {
+            val visitQuery = if (isOwner) {
+                shopDoc.collection("customer_visits")
+            } else {
+                shopDoc.collection("customer_visits").whereEqualTo("userId", uid)
+            }
+            val remoteVisits = visitQuery.get().await()
+            for (doc in remoteVisits.documents) {
+                val remoteId = doc.getString("remoteId")?.ifBlank { doc.id } ?: doc.id
+                val existing = localDb.customerVisitDao().findByRemoteId(doc.id)
+                    ?: localDb.customerVisitDao().findByRemoteId(remoteId)
+                val remoteUpdated = (doc.get("updatedAtMillis") as? Number)?.toLong()
+                    ?: (doc.get("updatedAt") as? Timestamp)?.toDate()?.time
+                    ?: 0L
+                val depRaw = (doc.get("departureMillis") as? Number)?.toLong() ?: 0L
+                val departureMillis = if (depRaw > 0L) depRaw else null
+                when (SyncConflictResolver.resolveMutableConflict(existing?.isSynced, existing?.updatedAt ?: 0L, remoteUpdated)) {
+                    ConflictOutcome.INSERT_REMOTE -> {
+                        val arrival = (doc.get("arrivalMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        localDb.customerVisitDao().insert(
+                            CustomerVisitEntity(
+                                remoteId = doc.id,
+                                tripId = (doc.get("tripId") as? Number)?.toLong() ?: 0L,
+                                userId = doc.getString("userId") ?: "",
+                                userName = doc.getString("userName") ?: "Agent",
+                                customerId = (doc.get("customerId") as? Number)?.toLong() ?: 0L,
+                                customerRemoteId = doc.getString("customerRemoteId") ?: "",
+                                customerName = doc.getString("customerName") ?: "Client",
+                                customerZone = doc.getString("customerZone") ?: "",
+                                checkInLat = (doc.get("checkInLat") as? Number)?.toDouble() ?: TimeUtils.GOLF_ISTM_LAT,
+                                checkInLng = (doc.get("checkInLng") as? Number)?.toDouble() ?: TimeUtils.GOLF_ISTM_LNG,
+                                checkOutLat = (doc.get("checkOutLat") as? Number)?.toDouble(),
+                                checkOutLng = (doc.get("checkOutLng") as? Number)?.toDouble(),
+                                arrivalMillis = arrival,
+                                departureMillis = departureMillis,
+                                distanceFromCustomerMeters = (doc.get("distanceFromCustomerMeters") as? Number)?.toDouble() ?: 0.0,
+                                outcome = doc.getString("outcome") ?: VisitOutcome.IN_PROGRESS,
+                                note = doc.getString("note") ?: "",
+                                dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(arrival),
+                                isSynced = true,
+                                updatedAt = remoteUpdated.takeIf { it > 0L } ?: arrival
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.UPDATE_FROM_CLOUD -> if (existing != null) {
+                        localDb.customerVisitDao().update(
+                            existing.copy(
+                                checkOutLat = (doc.get("checkOutLat") as? Number)?.toDouble() ?: existing.checkOutLat,
+                                checkOutLng = (doc.get("checkOutLng") as? Number)?.toDouble() ?: existing.checkOutLng,
+                                departureMillis = departureMillis ?: existing.departureMillis,
+                                outcome = doc.getString("outcome") ?: existing.outcome,
+                                note = doc.getString("note") ?: existing.note,
+                                updatedAt = remoteUpdated,
+                                isSynced = true,
+                                remoteId = existing.remoteId.ifBlank { doc.id }
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.KEEP_LOCAL -> Unit
+                }
+            }
+        }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull customer_visits skipped: ${err.message}") }
+
         return pulled
+    }
+
+    fun observeLiveVehicles(): Flow<List<FleetVehicleEntity>> = callbackFlow {
+        var registration: ListenerRegistration? = null
+        try {
+            val user = getAuthOrNull()?.currentUser
+            val db = if (user != null) getFirestoreOrNull() else null
+            val shopId = getActiveShopId()
+            if (user == null || db == null || shopId == null) {
+                trySend(emptyList())
+                close()
+                return@callbackFlow
+            }
+            val path = "shops/$shopId/vehicles"
+            registration = db.collection("shops").document(shopId)
+                .collection("vehicles")
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        handleFirestoreError(error, OperationType.LIST, path)
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { doc ->
+                        runCatching {
+                            val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: return@runCatching null
+                            FleetVehicleEntity(
+                                id = (doc.get("localId") as? Number)?.toLong() ?: 0L,
+                                remoteId = doc.id,
+                                name = name,
+                                plateNumber = doc.getString("plateNumber") ?: "",
+                                driverUid = doc.getString("driverUid") ?: "",
+                                driverName = doc.getString("driverName") ?: "",
+                                status = doc.getString("status") ?: FleetVehicleStatus.IDLE,
+                                lastLat = (doc.get("lastLat") as? Number)?.toDouble() ?: TimeUtils.GOLF_ISTM_LAT,
+                                lastLng = (doc.get("lastLng") as? Number)?.toDouble() ?: TimeUtils.GOLF_ISTM_LNG,
+                                speedKmh = (doc.get("speedKmh") as? Number)?.toDouble() ?: 0.0,
+                                lastUpdatedMillis = (doc.get("lastUpdatedMillis") as? Number)?.toLong() ?: 0L,
+                                isSynced = true,
+                                updatedAt = (doc.get("updatedAtMillis") as? Number)?.toLong() ?: 0L
+                            )
+                        }.getOrNull()
+                    } ?: emptyList()
+                    trySend(list)
+                }
+        } catch (t: Throwable) {
+            CrashReporter.logBreadcrumb(TAG, "observeLiveVehicles skipped: ${t.message}")
+            trySend(emptyList())
+            close()
+        }
+        awaitClose {
+            runCatching { registration?.remove() }
+        }
+    }
+
+    fun observeLiveActiveTrips(isOwner: Boolean): Flow<List<FleetTripEntity>> = callbackFlow {
+        var registration: ListenerRegistration? = null
+        try {
+            val user = getAuthOrNull()?.currentUser
+            val db = if (user != null) getFirestoreOrNull() else null
+            val shopId = getActiveShopId()
+            if (user == null || db == null || shopId == null) {
+                trySend(emptyList())
+                close()
+                return@callbackFlow
+            }
+            val path = "shops/$shopId/fleet_trips"
+            val baseCol = db.collection("shops").document(shopId).collection("fleet_trips")
+            val query = if (isOwner) {
+                baseCol.whereEqualTo("status", FleetTripStatus.ACTIVE)
+            } else {
+                baseCol.whereEqualTo("userId", user.uid).whereEqualTo("status", FleetTripStatus.ACTIVE)
+            }
+            registration = query.addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    runCatching {
+                        val startMillis = (doc.get("startMillis") as? Number)?.toLong() ?: return@runCatching null
+                        FleetTripEntity(
+                            id = (doc.get("localId") as? Number)?.toLong() ?: 0L,
+                            remoteId = doc.id,
+                            userId = doc.getString("userId") ?: "",
+                            userName = doc.getString("userName") ?: "Agent",
+                            vehicleId = (doc.get("vehicleId") as? Number)?.toLong() ?: 0L,
+                            vehicleName = doc.getString("vehicleName") ?: "",
+                            dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(startMillis),
+                            startMillis = startMillis,
+                            endMillis = (doc.get("endMillis") as? Number)?.toLong()?.takeIf { it > 0L },
+                            status = doc.getString("status") ?: FleetTripStatus.ACTIVE,
+                            totalDistanceKm = (doc.get("totalDistanceKm") as? Number)?.toDouble() ?: 0.0,
+                            routePointCount = (doc.get("routePointCount") as? Number)?.toInt() ?: 0,
+                            visitCount = (doc.get("visitCount") as? Number)?.toInt() ?: 0,
+                            consentAcceptedAtMillis = (doc.get("consentAcceptedAtMillis") as? Number)?.toLong() ?: startMillis,
+                            startLat = (doc.get("startLat") as? Number)?.toDouble() ?: 0.0,
+                            startLng = (doc.get("startLng") as? Number)?.toDouble() ?: 0.0,
+                            lastLat = (doc.get("lastLat") as? Number)?.toDouble() ?: 0.0,
+                            lastLng = (doc.get("lastLng") as? Number)?.toDouble() ?: 0.0,
+                            isSynced = true,
+                            updatedAt = (doc.get("updatedAtMillis") as? Number)?.toLong() ?: startMillis
+                        )
+                    }.getOrNull()
+                } ?: emptyList()
+                trySend(list)
+            }
+        } catch (t: Throwable) {
+            CrashReporter.logBreadcrumb(TAG, "observeLiveActiveTrips skipped: ${t.message}")
+            trySend(emptyList())
+            close()
+        }
+        awaitClose {
+            runCatching { registration?.remove() }
+        }
     }
 }

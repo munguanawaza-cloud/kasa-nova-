@@ -117,6 +117,7 @@ object KasaRoutes {
     const val ROUTE_LEAD_FINDER = "lead_finder"
     const val ROUTE_AUTH = "auth"
     const val ROUTE_SCAN_REPORT = "scan_report"
+    const val ROUTE_FLEET = "fleet_tracking"
 }
 
 @Composable
@@ -533,6 +534,7 @@ fun MainAppScaffold(
                                     onNavigateLeadFinder = { navController.navigate(KasaRoutes.ROUTE_LEAD_FINDER) },
                                     onNavigateAuth = { navController.navigate(KasaRoutes.ROUTE_AUTH) },
                                     onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) },
+                                    onNavigateFleet = { navController.navigate(KasaRoutes.ROUTE_FLEET) },
                                     onToggleWorkShift = kasaViewModel::toggleWorkShift,
                                     onRecordExchange = { fromCurr, amt, rate, note ->
                                         kasaViewModel.recordCurrencyExchange(fromCurr, amt, rate, note)
@@ -644,6 +646,17 @@ fun MainAppScaffold(
                                         }
                                     },
                                     onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(KasaRoutes.ROUTE_FLEET) {
+                                FleetTrackingScreen(
+                                    state = state,
+                                    onSelectFleetDay = kasaViewModel::setSelectedFleetDayKey,
+                                    onSaveVehicle = { name, plate -> kasaViewModel.saveVehicle(name = name, plateNumber = plate) },
+                                    onStartTrackedSession = kasaViewModel::startTrackedWorkSession,
+                                    onStopTrackedSession = kasaViewModel::stopTrackedWorkSession,
+                                    onCheckInVisit = kasaViewModel::checkInCustomerVisit,
+                                    onCheckOutVisit = kasaViewModel::checkOutCustomerVisit
                                 )
                             }
                         }

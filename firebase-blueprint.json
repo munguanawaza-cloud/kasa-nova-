@@ -148,6 +148,76 @@
         "status": { "type": "string", "enum": ["ACTIVE", "PAID"] }
       },
       "required": ["userId", "supplierName", "currency", "totalAmount", "status"]
+    },
+    "FleetVehicle": {
+      "title": "FleetVehicle",
+      "description": "Delivery or field vehicle tracked during active working sessions",
+      "type": "object",
+      "properties": {
+        "driverUid": { "type": "string" },
+        "driverName": { "type": "string" },
+        "name": { "type": "string" },
+        "plateNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["IDLE", "ON_TRIP", "OFFLINE"] },
+        "lastLat": { "type": "number" },
+        "lastLng": { "type": "number" },
+        "speedKmh": { "type": "number" },
+        "lastUpdatedMillis": { "type": "integer" }
+      },
+      "required": ["name", "status", "lastLat", "lastLng"]
+    },
+    "FleetTrip": {
+      "title": "FleetTrip",
+      "description": "Consented working session GPS trip with daily distance and visit summary",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "vehicleName": { "type": "string" },
+        "dayKey": { "type": "string" },
+        "startMillis": { "type": "integer" },
+        "endMillis": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED"] },
+        "totalDistanceKm": { "type": "number" },
+        "consentAcceptedAtMillis": { "type": "integer" }
+      },
+      "required": ["userId", "dayKey", "startMillis", "status", "consentAcceptedAtMillis"]
+    },
+    "GpsRoutePoint": {
+      "title": "GpsRoutePoint",
+      "description": "Timestamped GPS waypoint recorded offline-first during an active trip",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "tripRemoteId": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "speedMps": { "type": "number" },
+        "recordedAtMillis": { "type": "integer" },
+        "dayKey": { "type": "string" }
+      },
+      "required": ["userId", "lat", "lng", "recordedAtMillis", "dayKey"]
+    },
+    "CustomerVisit": {
+      "title": "CustomerVisit",
+      "description": "Field customer visit check-in/check-out with arrival and departure timestamps",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "customerId": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "checkInLat": { "type": "number" },
+        "checkInLng": { "type": "number" },
+        "checkOutLat": { "type": "number" },
+        "checkOutLng": { "type": "number" },
+        "arrivalMillis": { "type": "integer" },
+        "departureMillis": { "type": "integer" },
+        "outcome": { "type": "string" },
+        "dayKey": { "type": "string" }
+      },
+      "required": ["userId", "customerName", "checkInLat", "checkInLng", "arrivalMillis", "dayKey"]
     }
   },
   "firestore": {
@@ -182,6 +252,22 @@
     "/shops/{shopId}/chat_messages/{msgId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Real-time Owner and Agent chat messages"
+    },
+    "/shops/{shopId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/FleetVehicle" },
+      "description": "Live fleet vehicle status and coordinates"
+    },
+    "/shops/{shopId}/fleet_trips/{tripId}": {
+      "schema": { "$ref": "#/entities/FleetTrip" },
+      "description": "Consented working session GPS trips"
+    },
+    "/shops/{shopId}/gps_route_points/{pointId}": {
+      "schema": { "$ref": "#/entities/GpsRoutePoint" },
+      "description": "Recorded GPS route waypoints"
+    },
+    "/shops/{shopId}/customer_visits/{visitId}": {
+      "schema": { "$ref": "#/entities/CustomerVisit" },
+      "description": "Field customer visit check-ins and check-outs"
     }
   }
 }

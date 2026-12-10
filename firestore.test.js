@@ -300,4 +300,148 @@ test("Owner and Agent isolation inside shops/{shopId} follows zero-trust RBAC ru
   // Cross-shop access strictly denied
   await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("sales").get({ source: "server" }));
   await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("customers").get({ source: "server" }));
+  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").get({ source: "server" }));
+  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("vehicles").get({ source: "server" }));
 });
+
+test("GPS fleet tracking rules enforce employee consent, valid coordinates, and role isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, { shopId: SHOP_ID, role: "owner" }).firestore();
+  const agentDb = testEnv.authenticatedContext(AGENT_UID, { shopId: SHOP_ID, role: "agent" }).firestore();
+  const otherAgentDb = testEnv.authenticatedContext("agent_other_03", { shopId: SHOP_ID, role: "agent" }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Public location exposure is strictly blocked
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("vehicles").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("gps_route_points").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("customer_visits").get({ source: "server" }));
+
+  // Fleet trip requires explicit consentAcceptedAtMillis > 0 and own userId
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").doc("trip_no_consent").set({
+      userId: AGENT_UID,
+      userName: "Agent Kolwezi",
+      dayKey: "2026-12-10",
+      startMillis: 1733800000000,
+      status: "ACTIVE",
+      consentAcceptedAtMillis: 0,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").doc("trip_spoof").set({
+      userId: "agent_other_03",
+      userName: "Fake",
+      dayKey: "2026-12-10",
+      startMillis: 1733800000000,
+      status: "ACTIVE",
+      consentAcceptedAtMillis: 1733800000000,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").doc("trip_valid_1").set({
+      userId: AGENT_UID,
+      userName: "Agent Kolwezi",
+      vehicleName: "Moto #1",
+      dayKey: "2026-12-10",
+      startMillis: 1733800000000,
+      status: "ACTIVE",
+      totalDistanceKm: 1.5,
+      consentAcceptedAtMillis: 1733800000000,
+      updatedAt: now,
+    })
+  );
+
+  // Another agent cannot read agent 1's trip; owner CAN read all trips
+  await assertFails(
+    otherAgentDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").doc("trip_valid_1").get({ source: "server" })
+  );
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("fleet_trips").get({ source: "server" })
+  );
+
+  // Route points enforce valid lat/lng bounds and uid ownership
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("gps_route_points").doc("pt_bad").set({
+      userId: AGENT_UID,
+      lat: 199.0,
+      lng: 25.46,
+      recordedAtMillis: 1733800010000,
+      dayKey: "2026-12-10",
+    })
+  );
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("gps_route_points").doc("pt_good").set({
+      userId: AGENT_UID,
+      tripRemoteId: "trip_valid_1",
+      lat: -10.7167,
+      lng: 25.4667,
+      recordedAtMillis: 1733800010000,
+      dayKey: "2026-12-10",
+    })
+  );
+  await assertFails(
+    otherAgentDb.collection("shops").doc(SHOP_ID).collection("gps_route_points").doc("pt_good").get({ source: "server" })
+  );
+
+  // Customer visit check-in/check-out scoped to agent uid and visible to owner
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("customer_visits").doc("visit_1").set({
+      userId: AGENT_UID,
+      customerName: "Dépôt Mwamba",
+      checkInLat: -10.7235,
+      checkInLng: 25.4920,
+      arrivalMillis: 1733800050000,
+      outcome: "IN_PROGRESS",
+      dayKey: "2026-12-10",
+    })
+  );
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("customer_visits").doc("visit_1").update({
+      checkOutLat: -10.7236,
+      checkOutLng: 25.4921,
+      departureMillis: 1733800650000,
+      outcome: "COLLECTION",
+    })
+  );
+  await assertFails(
+    otherAgentDb.collection("shops").doc(SHOP_ID).collection("customer_visits").doc("visit_1").get({ source: "server" })
+  );
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("customer_visits").get({ source: "server" })
+  );
+
+  // Vehicles: owner manages all, agent can update own vehicle telemetry only (cannot hijack another driver's vehicle)
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("vehicles").doc("veh_1").set({
+      name: "Moto Livraison #1",
+      plateNumber: "LUALABA-01",
+      driverUid: AGENT_UID,
+      driverName: "Agent Kolwezi",
+      status: "IDLE",
+      lastLat: -10.7167,
+      lastLng: 25.4667,
+      speedKmh: 0.0,
+    })
+  );
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("vehicles").doc("veh_1").update({
+      driverUid: AGENT_UID,
+      status: "ON_TRIP",
+      lastLat: -10.7200,
+      lastLng: 25.4700,
+      speedKmh: 28.0,
+    })
+  );
+  await assertFails(
+    otherAgentDb.collection("shops").doc(SHOP_ID).collection("vehicles").doc("veh_1").update({
+      driverUid: "agent_other_03",
+      status: "ON_TRIP",
+      lastLat: -10.7200,
+      lastLng: 25.4700,
+    })
+  );
+});
+
