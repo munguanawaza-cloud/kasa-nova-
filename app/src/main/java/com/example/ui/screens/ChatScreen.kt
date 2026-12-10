@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,13 +19,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,14 +47,18 @@ import com.example.utils.TimeUtils
 @Composable
 fun ChatScreen(
     state: KasaUiState,
-    onSendMessage: (senderRole: String, senderName: String, text: String) -> Unit
+    onSendMessage: (text: String) -> Unit
 ) {
     val strings = LocalKasaStrings.current
     val isArabic = strings.navHome == "الرئيسية"
-    val isCloudVerified = state.isCloudSignedIn && state.userClaims != null
-    val verifiedRole = if (state.userClaims?.isOwner == true) "OWNER" else "AGENT"
-    var localRole by remember { mutableStateOf("OWNER") }
-    val senderRole = if (isCloudVerified) verifiedRole else localRole
+    val claims = state.userClaims
+    val verifiedRole = when {
+        claims == null || claims.isPendingApproval -> null
+        claims.isOwner -> "OWNER"
+        claims.isAgent -> "AGENT"
+        else -> null
+    }
+    val canSend = state.isCloudSignedIn && verifiedRole != null
     var messageInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -77,39 +81,32 @@ fun ChatScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Role Switcher (locked to verified auth claim when signed in)
+        // Read-only role badge derived exclusively from verified Firebase Auth custom claims
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.testTag("chat_verified_role_row")
         ) {
-            FilterChip(
-                selected = senderRole == "OWNER",
-                enabled = !isCloudVerified,
-                onClick = { localRole = "OWNER" },
-                label = { Text(strings.roleOwner) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SovereignGold,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+            val roleDisplay = when (verifiedRole) {
+                "OWNER" -> if (isArabic) "الدور الموثّق: ${strings.roleOwner} (OWNER)" else "Rôle vérifié : ${strings.roleOwner} (OWNER)"
+                "AGENT" -> if (isArabic) "الدور الموثّق: ${strings.roleAgent} (AGENT)" else "Rôle vérifié : ${strings.roleAgent} (AGENT)"
+                else -> if (isArabic) "الدور غير موثّق — الإرسال مقفل" else "Rôle non vérifié — envoi verrouillé"
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (verifiedRole != null) SovereignGold.copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (verifiedRole != null) SovereignGold.copy(alpha = 0.6f) else MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
                 ),
-                modifier = Modifier.testTag("chat_role_owner")
-            )
-            FilterChip(
-                selected = senderRole == "AGENT",
-                enabled = !isCloudVerified,
-                onClick = { localRole = "AGENT" },
-                label = { Text(strings.roleAgent) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SovereignGold,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier.testTag("chat_role_agent")
-            )
-            if (isCloudVerified) {
+                modifier = Modifier.testTag("chat_verified_role_badge")
+            ) {
                 Text(
-                    text = if (isArabic) "موثق: $verifiedRole" else "Vérifié: $verifiedRole",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SovereignGold,
-                    fontWeight = FontWeight.SemiBold
+                    text = roleDisplay,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (verifiedRole != null) SovereignGold else MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
@@ -139,8 +136,13 @@ fun ChatScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Column {
+                            val pendingSuffix = if (msg.isPendingSync) {
+                                if (isArabic) " · ⏳ قيد الانتظار" else " · ⏳ En attente"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "${msg.senderName} · ${TimeUtils.formatDateTime(msg.createdAtMillis)}",
+                                text = "${msg.senderName} · ${TimeUtils.formatDateTime(msg.createdAtMillis)}$pendingSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SovereignGold
                             )
@@ -166,6 +168,7 @@ fun ChatScreen(
             OutlinedTextField(
                 value = messageInput,
                 onValueChange = { messageInput = it },
+                enabled = canSend,
                 placeholder = { Text(strings.chatPlaceholder) },
                 modifier = Modifier
                     .weight(1f)
@@ -174,12 +177,12 @@ fun ChatScreen(
             IconButton(
                 onClick = {
                     val trimmed = messageInput.trim()
-                    if (trimmed.isNotEmpty()) {
-                        val name = if (senderRole == "OWNER") strings.roleOwner else strings.roleAgent
-                        onSendMessage(senderRole, name, trimmed)
+                    if (trimmed.isNotEmpty() && canSend) {
+                        onSendMessage(trimmed)
                         messageInput = ""
                     }
                 },
+                enabled = canSend,
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = SovereignGold),
                 modifier = Modifier.testTag("chat_send_button")
             ) {

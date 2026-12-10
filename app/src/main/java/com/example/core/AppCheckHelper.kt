@@ -21,7 +21,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         if (FirebaseApp.getApps(context).isEmpty()) {
             val initialized = FirebaseApp.initializeApp(context)
             if (initialized == null && FirebaseApp.getApps(context).isEmpty()) {
-                Log.i(TAG, "FirebaseApp unavailable (local-only mode); skipping App Check.")
+                if (BuildConfig.DEBUG) {
+                    Log.i(TAG, "FirebaseApp unavailable (local-only mode); skipping App Check.")
+                }
                 return
             }
         }
@@ -37,7 +39,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                Log.d(TAG, "App Check debug secret configured.")
             } else {
                 Log.w(TAG, "No debug token found in Intent extra.")
             }
@@ -58,7 +60,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                 } else {
                     Log.e(TAG, "recaptcha_site_key resource string is blank.")
                 }

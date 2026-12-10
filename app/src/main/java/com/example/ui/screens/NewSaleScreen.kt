@@ -129,7 +129,7 @@ fun NewSaleScreen(
     val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
+    val isAgentLocked = state.isOwnerActionRestricted
 
     var selectedCustomerId by remember { mutableStateOf<Long?>(null) }
     var selectedProductId by remember { mutableStateOf<Long?>(null) }

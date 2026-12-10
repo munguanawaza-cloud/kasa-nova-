@@ -83,7 +83,7 @@ fun CashVaultScreen(
     val activity = context as? FragmentActivity
     val strings = LocalKasaStrings.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
+    val isAgentLocked = state.isOwnerActionRestricted
     var showReconciliationDialog by remember { mutableStateOf(false) }
 
     var amountText by remember { mutableStateOf("") }

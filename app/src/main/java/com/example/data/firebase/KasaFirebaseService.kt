@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
+import com.example.R
+
 private const val TAG = "KasaFirebaseService"
 
 data class ShopAuthClaims(
@@ -24,9 +26,15 @@ data class ShopAuthClaims(
     val role: String?
 )
 
+data class FirestoreConnectionConfig(
+    val databaseId: String,
+    val projectId: String,
+    val usesNamedDatabase: Boolean
+)
+
 /**
  * Unified Firebase service layer integrating with google-services.json
- * for FirebaseAuth, Cloud Firestore (offline persistence enabled),
+ * for FirebaseAuth, Cloud Firestore named database (offline persistence enabled),
  * and FirebaseAnalytics for business operational metrics.
  */
 object KasaFirebaseService {
@@ -34,18 +42,31 @@ object KasaFirebaseService {
     private fun isRobolectric(): Boolean =
         "robolectric".equals(Build.FINGERPRINT, ignoreCase = true)
 
-    private fun resolveFirestore(appContext: Context): FirebaseFirestore {
-        val dbIdRes = appContext.resources.getIdentifier(
-            "firestore_database_id",
-            "string",
-            appContext.packageName
+    fun getConfiguredDatabaseId(appContext: Context): String {
+        return runCatching {
+            appContext.getString(R.string.firestore_database_id).trim()
+        }.getOrDefault("")
+    }
+
+    fun getFirestoreConfigDiagnostics(context: Context): FirestoreConnectionConfig {
+        val appContext = context.applicationContext
+        val dbId = getConfiguredDatabaseId(appContext)
+        val projectId = runCatching {
+            FirebaseApp.getApps(appContext).firstOrNull()?.options?.projectId
+        }.getOrNull().orEmpty()
+        return FirestoreConnectionConfig(
+            databaseId = dbId,
+            projectId = projectId,
+            usesNamedDatabase = dbId.isNotBlank() && dbId != "(default)"
         )
-        val dbId = if (dbIdRes != 0) appContext.getString(dbIdRes).trim() else ""
-        return if (dbId.isNotBlank() && dbId != "(default)") {
-            FirebaseFirestore.getInstance(FirebaseApp.getInstance(), dbId)
-        } else {
-            FirebaseFirestore.getInstance()
+    }
+
+    private fun resolveFirestore(appContext: Context): FirebaseFirestore {
+        val dbId = getConfiguredDatabaseId(appContext)
+        require(dbId.isNotBlank() && dbId != "(default)") {
+            "firestore_database_id must specify the provisioned named Firestore database"
         }
+        return FirebaseFirestore.getInstance(FirebaseApp.getInstance(), dbId)
     }
 
     @Suppress("DEPRECATION")

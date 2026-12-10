@@ -15,9 +15,21 @@ object KasaPreferences {
     @Volatile
     private var instance: SharedPreferences? = null
 
+    @Volatile
+    private var testOverride: SharedPreferences? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal fun setTestInstance(prefs: SharedPreferences?) {
+        testOverride = prefs
+        if (prefs == null) {
+            instance = null
+        }
+    }
+
     fun get(context: Context): SharedPreferences {
+        testOverride?.let { return it }
         return instance ?: synchronized(this) {
-            instance ?: run {
+            testOverride ?: instance ?: run {
                 val appContext = context.applicationContext
                 try {
                     createEncryptedPrefs(appContext).also { instance = it }

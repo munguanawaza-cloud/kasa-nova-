@@ -99,8 +99,10 @@ import com.example.ui.theme.ToastTextOnDark
 import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldDark
 import com.example.ui.theme.kasaAmbientBackgroundBrush
+import androidx.compose.ui.text.style.TextAlign
+import com.example.auth.AuthSessionState
+import com.example.auth.safeAuthSessionFlow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flowOf
 
 object KasaRoutes {
     const val ROUTE_DASHBOARD = "dashboard"
@@ -126,46 +128,121 @@ fun AppNavigation(
         runCatching { CredentialManager.create(context) }.getOrNull()
     }
     val hasGoogleConfig = remember(context) { hasGoogleSignInConfig(context) }
-    val authFlow = remember(context, hasGoogleConfig) {
-        if (hasGoogleConfig) safeAuthStateFlow(context) else flowOf(null)
-    }
-    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = null)
+    val authFlow = remember(context) { safeAuthSessionFlow(context) }
+    val authSession by authFlow.collectAsStateWithLifecycle(initialValue = AuthSessionState.Loading)
+    val state by kasaViewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(currentUser?.uid) {
-        if (currentUser != null) {
-            kasaViewModel.refreshAfterSignIn()
+    LaunchedEffect(authSession) {
+        when (authSession) {
+            is AuthSessionState.Authenticated -> kasaViewModel.refreshAfterSignIn()
+            AuthSessionState.Unauthenticated -> kasaViewModel.onSignedOut()
+            AuthSessionState.Loading -> Unit
         }
     }
 
-    MainAppScaffold(
-        showAuthAction = hasGoogleConfig,
-        isSignedIn = currentUser != null,
-        onSignIn = {
-            onGoogleSignInClicked(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = {
-                    kasaViewModel.refreshAfterSignIn()
-                },
-                onAuthError = { err ->
-                    kasaViewModel.showBanner(err)
-                },
-                scope = scope
-            )
+    KasaAuthGate(
+        authSession = authSession,
+        isDarkTheme = state.isDarkTheme,
+        language = state.language,
+        authenticatedContent = { authenticated ->
+            androidx.compose.runtime.key(authenticated.uid) {
+                MainAppScaffold(
+                    showAuthAction = hasGoogleConfig,
+                    isSignedIn = true,
+                    onSignIn = {
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = {
+                                kasaViewModel.refreshAfterSignIn()
+                            },
+                            onAuthError = { err ->
+                                kasaViewModel.showBanner(err)
+                            },
+                            scope = scope
+                        )
+                    },
+                    onSignOut = {
+                        signOutUser(
+                            context = context,
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onSignOutComplete = {
+                                kasaViewModel.onSignedOut()
+                            }
+                        )
+                    },
+                    kasaViewModel = kasaViewModel
+                )
+            }
         },
-        onSignOut = {
-            signOutUser(
-                context = context,
-                credentialManager = credentialManager,
-                scope = scope,
-                onSignOutComplete = {
+        unauthenticatedContent = {
+            AuthScreen(
+                onAuthSuccess = {
                     kasaViewModel.refreshAfterSignIn()
                 }
             )
-        },
-        kasaViewModel = kasaViewModel
+        }
     )
+}
+
+@Composable
+fun KasaAuthGate(
+    authSession: AuthSessionState,
+    isDarkTheme: Boolean = true,
+    language: AppLanguage = AppLanguage.AR,
+    authenticatedContent: @Composable (AuthSessionState.Authenticated) -> Unit,
+    unauthenticatedContent: @Composable () -> Unit
+) {
+    val strings = if (language == AppLanguage.AR) ArabicStrings else FrenchStrings
+    val layoutDir = if (language == AppLanguage.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
+    KasaNovaTheme(darkTheme = isDarkTheme) {
+        CompositionLocalProvider(
+            LocalKasaStrings provides strings,
+            LocalLayoutDirection provides layoutDir
+        ) {
+            when (authSession) {
+                AuthSessionState.Loading -> {
+                    AuthLoadingView(isDarkTheme = isDarkTheme, isArabic = language == AppLanguage.AR)
+                }
+                AuthSessionState.Unauthenticated -> {
+                    unauthenticatedContent()
+                }
+                is AuthSessionState.Authenticated -> {
+                    authenticatedContent(authSession)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AuthLoadingView(
+    isDarkTheme: Boolean = true,
+    isArabic: Boolean = true
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(kasaAmbientBackgroundBrush(isDarkTheme))
+            .testTag("auth_loading_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(24.dp)
+        ) {
+            CircularProgressIndicator(color = SovereignGold)
+            Text(
+                text = if (isArabic) "جارٍ التحقق من الجلسة..." else "Vérification de la session...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -206,12 +283,14 @@ fun MainAppScaffold(
             LocalLayoutDirection provides layoutDir
         ) {
             val pendingClaims = state.userClaims
-            if (state.isPendingApproval && pendingClaims != null) {
+            if (state.isRefreshingClaims && pendingClaims == null) {
+                AuthLoadingView(isDarkTheme = state.isDarkTheme, isArabic = state.language == AppLanguage.AR)
+            } else if (pendingClaims == null || state.isPendingApproval || pendingClaims.isPendingApproval) {
+                val effectiveClaims = pendingClaims ?: com.example.auth.UserClaims(isPendingApproval = true)
                 WaitingForApprovalScreen(
-                    claims = pendingClaims,
+                    claims = effectiveClaims,
                     onRefreshClaims = kasaViewModel::refreshUserClaims,
                     onSignOut = onSignOut,
-                    onContinueOffline = kasaViewModel::dismissPendingApproval,
                     isRefreshing = state.isRefreshingClaims
                 )
             } else {
@@ -494,7 +573,9 @@ fun MainAppScaffold(
                                 InventoryScreen(
                                     state = state,
                                     onSaveProduct = kasaViewModel::saveProduct,
-                                    onAdjustStock = kasaViewModel::adjustStock
+                                    onAdjustStock = kasaViewModel::adjustStock,
+                                    onSaveSupplierDebt = kasaViewModel::saveSupplierDebt,
+                                    onPaySupplierDebt = kasaViewModel::paySupplierDebt
                                 )
                             }
                             composable(KasaRoutes.ROUTE_COLLECTIONS) {

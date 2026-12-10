@@ -29,9 +29,12 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
 import com.example.data.local.StockMovementEntity
 import com.example.data.local.StockMovementReason
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierDebtStatus
 import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
+import com.example.data.sync.KasaSyncScheduler
 import com.example.scan.Confirmed
 import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
@@ -72,6 +75,8 @@ data class FinancialSummary(
     val expectedCashCdf: Double = 0.0,
     val activeDebtsUsd: Double = 0.0,
     val activeDebtsCdf: Double = 0.0,
+    val supplierDebtsUsd: Double = 0.0,
+    val supplierDebtsCdf: Double = 0.0,
     val stockCostValueUsd: Double = 0.0,
     val stockCostValueCdf: Double = 0.0,
     val stockRetailValueUsd: Double = 0.0,
@@ -90,6 +95,9 @@ data class KasaUiState(
     val stockMovements: List<StockMovementEntity> = emptyList(),
     val installmentSchedules: List<InstallmentScheduleEntity> = emptyList(),
     val currencyExchanges: List<CurrencyExchangeEntity> = emptyList(),
+    val supplierDebts: List<SupplierDebtEntity> = emptyList(),
+    val supplierDebtsUsd: Double = 0.0,
+    val supplierDebtsCdf: Double = 0.0,
     val cashDrops: List<CashDropRecord> = emptyList(),
     val chatMessages: List<ChatMessageRecord> = emptyList(),
     val todaySalesUsd: Double = 0.0,
@@ -104,6 +112,7 @@ data class KasaUiState(
     val lowStockCount: Int = 0,
     val unsyncedCount: Int = 0,
     val isSyncing: Boolean = false,
+    val isOperationBusy: Boolean = false,
     val isOnline: Boolean = false,
     val isFirebaseAvailable: Boolean = false,
     val isCloudSignedIn: Boolean = false,
@@ -136,7 +145,12 @@ data class KasaUiState(
     val financialSummary: FinancialSummary = FinancialSummary(),
     val lastSyncAtMillis: Long = 0L,
     val errorLogsPreview: String = ""
-)
+) {
+    val isOwnerActionRestricted: Boolean
+        get() = isPendingApproval ||
+            (userClaims?.isPendingApproval == true) ||
+            (isCloudSignedIn && userClaims?.isOwner != true)
+}
 
 class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -167,8 +181,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isVerifiedAgentLocked(): Boolean {
-        val state = _uiState.value
-        return state.isCloudSignedIn && state.userClaims?.isAgent == true
+        return _uiState.value.isOwnerActionRestricted
     }
 
     private fun observeExtendedLedgerStreams() {
@@ -177,17 +190,30 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 combine(
                     repository.observeStockMovements(),
                     repository.observeInstallmentSchedules(),
-                    repository.observeCurrencyExchanges()
-                ) { movements, schedules, exchanges ->
-                    Triple(movements, schedules, exchanges)
+                    repository.observeCurrencyExchanges(),
+                    repository.observeSupplierDebts()
+                ) { movements, schedules, exchanges, supplierDebts ->
+                    Quad(movements, schedules, exchanges, supplierDebts)
                 }.catch { err ->
                     CrashReporter.recordNonFatal("KasaViewModel", "Extended ledger observation error", err)
-                }.collect { (movements, schedules, exchanges) ->
+                }.collect { (movements, schedules, exchanges, supplierDebts) ->
+                    val activeSup = supplierDebts.filter {
+                        it.status == SupplierDebtStatus.ACTIVE && it.remainingAmount > 0.0
+                    }
+                    val supUsd = activeSup.filter { it.currency == CurrencyCode.USD }.sumOf { it.remainingAmount }
+                    val supCdf = activeSup.filter { it.currency == CurrencyCode.CDF }.sumOf { it.remainingAmount }
                     _uiState.update { current ->
                         current.copy(
                             stockMovements = movements,
                             installmentSchedules = schedules,
-                            currencyExchanges = exchanges
+                            currencyExchanges = exchanges,
+                            supplierDebts = supplierDebts,
+                            supplierDebtsUsd = supUsd,
+                            supplierDebtsCdf = supCdf,
+                            financialSummary = current.financialSummary.copy(
+                                supplierDebtsUsd = supUsd,
+                                supplierDebtsCdf = supCdf
+                            )
                         )
                     }
                 }
@@ -249,14 +275,14 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         .filter { it.dayKey == today && it.currency == CurrencyCode.USD }
                         .sumOf { it.profitAmount }
                     val todayExpensesUsd = expenses
-                        .filter { it.dayKey == today && it.currency == CurrencyCode.USD }
+                        .filter { it.dayKey == today && it.currency == CurrencyCode.USD && it.category != ExpenseCategory.REFUND }
                         .sumOf { it.amount }
 
                     val todayProfitCdf = activeSales
                         .filter { it.dayKey == today && it.currency == CurrencyCode.CDF }
                         .sumOf { it.profitAmount }
                     val todayExpensesCdf = expenses
-                        .filter { it.dayKey == today && it.currency == CurrencyCode.CDF }
+                        .filter { it.dayKey == today && it.currency == CurrencyCode.CDF && it.category != ExpenseCategory.REFUND }
                         .sumOf { it.amount }
 
                     val grossSalesUsdAll = activeSales.filter { it.currency == CurrencyCode.USD }.sumOf { it.totalPrice }
@@ -267,8 +293,12 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     val cogsCdfAll = (grossSalesCdfAll - grossProfitCdfAll).coerceAtLeast(0.0)
                     val collectionsUsdAll = payments.filter { it.currency == CurrencyCode.USD }.sumOf { it.amount }
                     val collectionsCdfAll = payments.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
-                    val expensesUsdAll = expenses.filter { it.currency == CurrencyCode.USD }.sumOf { it.amount }
-                    val expensesCdfAll = expenses.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
+                    val expensesUsdAll = expenses
+                        .filter { it.currency == CurrencyCode.USD && it.category != ExpenseCategory.REFUND }
+                        .sumOf { it.amount }
+                    val expensesCdfAll = expenses
+                        .filter { it.currency == CurrencyCode.CDF && it.category != ExpenseCategory.REFUND }
+                        .sumOf { it.amount }
                     val stockCostUsd = products.sumOf { it.costUsd * it.stockQuantity.coerceAtLeast(0) }
                     val stockCostCdf = products.sumOf { it.costCdf * it.stockQuantity.coerceAtLeast(0) }
                     val stockRetailUsd = products.sumOf { it.priceUsd * it.stockQuantity.coerceAtLeast(0) }
@@ -302,6 +332,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                             expectedCashCdf = current.expectedCashCdf,
                             activeDebtsUsd = overdueUsd,
                             activeDebtsCdf = overdueCdf,
+                            supplierDebtsUsd = current.supplierDebtsUsd,
+                            supplierDebtsCdf = current.supplierDebtsCdf,
                             stockCostValueUsd = stockCostUsd,
                             stockCostValueCdf = stockCostCdf,
                             stockRetailValueUsd = stockRetailUsd,
@@ -365,19 +397,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         .catch { emit(emptyList()) },
                     repository.observeLocalChatMessages()
                 ) { remote, local ->
-                    if (remote.isNotEmpty()) {
-                        remote
-                    } else {
-                        local.map {
-                            ChatMessageRecord(
-                                id = it.remoteId,
-                                senderRole = it.senderRole,
-                                senderName = it.senderName,
-                                text = it.text,
-                                createdAtMillis = it.createdAt
-                            )
-                        }
-                    }
+                    mergeChatRecords(remote, local)
                 }
                     .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Chat stream skipped: ${err.message}") }
                     .collect { messages ->
@@ -391,26 +411,60 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun scheduleBackgroundSync() {
+        KasaSyncScheduler.enqueueImmediateSync(getApplication())
+    }
+
     fun refreshAfterSignIn() {
         refreshCloudStatus()
         refreshUserClaims()
+    }
+
+    fun onSignedOut() {
+        cashDropStreamJob?.cancel()
+        cashDropStreamJob = null
+        chatStreamJob?.cancel()
+        chatStreamJob = null
+        KasaSyncScheduler.cancelAllSyncWork(getApplication())
+        com.example.auth.UserClaimsManager.clearCachedClaims(getApplication())
+        CrashReporter.setUserContext(uid = null)
+        _uiState.update {
+            it.copy(
+                userClaims = null,
+                isCloudSignedIn = false,
+                isPendingApproval = false,
+                isRefreshingClaims = false,
+                cashDrops = emptyList(),
+                chatMessages = emptyList(),
+                lastCreatedSale = null,
+                latestCashDropOtp = null,
+                latestCashDropPlainOtp = null,
+                discoveredLeads = emptyList(),
+                aiMessages = emptyList(),
+                bannerMessage = null,
+                greenToastMessage = null
+            )
+        }
     }
 
     fun refreshUserClaims() {
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingClaims = true) }
             val claims = com.example.auth.UserClaimsManager.refreshClaims(getApplication())
+            val signedIn = claims != null || repository.isCloudSignedIn()
             val isPending = claims != null && claims.isPendingApproval
             _uiState.update {
                 it.copy(
                     userClaims = claims,
                     isPendingApproval = isPending,
                     isRefreshingClaims = false,
-                    isCloudSignedIn = claims != null
+                    isCloudSignedIn = signedIn
                 )
             }
             if (claims != null && !claims.isPendingApproval) {
                 observeCloudStreams()
+                KasaSyncScheduler.ensurePeriodicSync(getApplication())
+                KasaSyncScheduler.enqueueImmediateSync(getApplication())
             }
         }
     }
@@ -564,6 +618,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         createdAt = if (createdAt > 0L) createdAt else (existing?.createdAt ?: 0L)
                     )
                 )
+                scheduleBackgroundSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -612,6 +667,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         minStockThreshold = minStockThreshold.coerceAtLeast(1)
                     )
                 )
+                scheduleBackgroundSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -639,6 +695,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     nowMillis = TimeUtils.nowMillis(),
                     stockMovementDao = localDb.stockMovementDao()
                 )
+                scheduleBackgroundSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -694,6 +751,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                             profitAmount = sale.profitAmount,
                             quantity = sale.quantity
                         )
+                        scheduleBackgroundSync()
                         onSuccess(sale)
                     },
                     onFailure = { err ->
@@ -737,6 +795,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                             "Vente #KN-$saleId annulée et stock restauré"
                         }
                         _uiState.update { it.copy(greenToastMessage = msg) }
+                        scheduleBackgroundSync()
                         onSuccess(cancelled)
                     },
                     onFailure = { err ->
@@ -836,6 +895,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         "$recordedCount ventes enregistrées depuis le rapport ($currency)"
                     }
                     _uiState.update { it.copy(greenToastMessage = toast) }
+                    scheduleBackgroundSync()
                 }
                 if (errors.isNotEmpty()) {
                     showBanner(errors.joinToString(" · "))
@@ -881,6 +941,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             _uiState.update { it.copy(greenToastMessage = strings.earlyBirdToast) }
                         }
+                        scheduleBackgroundSync()
                         onSuccess(outcome)
                     },
                     onFailure = { err ->
@@ -918,12 +979,78 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     receiptUri = receiptUri
                 )
                 KasaFirebaseService.trackExpenseLogged(getApplication(), currency, amount)
+                scheduleBackgroundSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "addExpense failed", e)
                 showBanner(e.localizedMessage ?: "Failed to record expense")
             }
+        }
+    }
+
+    fun saveSupplierDebt(
+        supplierName: String,
+        phone: String,
+        description: String,
+        currency: String,
+        totalAmount: Double,
+        dueDaysAhead: Int = 30
+    ) {
+        if (isVerifiedAgentLocked()) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            showBanner(strings.ownerOnlyActionNotice)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repository.saveSupplierDebt(
+                supplierName = supplierName,
+                phone = phone,
+                description = description,
+                currency = currency,
+                totalAmount = totalAmount,
+                dueDateMillis = TimeUtils.defaultDueDateMillis(daysAhead = dueDaysAhead.coerceAtLeast(1))
+            )
+            res.onSuccess { scheduleBackgroundSync() }
+            res.onFailure { err ->
+                showBanner(err.localizedMessage ?: "Erreur dette fournisseur")
+            }
+        }
+    }
+
+    fun paySupplierDebt(
+        debtId: Long,
+        amount: Double,
+        note: String = ""
+    ) {
+        if (isVerifiedAgentLocked()) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            showBanner(strings.ownerOnlyActionNotice)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
+                ?: "Propriétaire"
+            val res = repository.paySupplierDebt(
+                debtId = debtId,
+                amount = amount,
+                actorName = actor,
+                note = note
+            )
+            res.fold(
+                onSuccess = {
+                    val isArabic = _uiState.value.language == AppLanguage.AR
+                    _uiState.update {
+                        it.copy(
+                            greenToastMessage = if (isArabic) "تم تسجيل دفعة المورد بنجاح" else "Règlement fournisseur enregistré"
+                        )
+                    }
+                    scheduleBackgroundSync()
+                },
+                onFailure = { err ->
+                    showBanner(err.localizedMessage ?: "Erreur règlement fournisseur")
+                }
+            )
         }
     }
 
@@ -957,6 +1084,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                             "Change enregistré : ${fx.fromAmount} ${fx.fromCurrency} → ${String.format(java.util.Locale.US, "%.2f", fx.toAmount)} ${fx.toCurrency}"
                         }
                         _uiState.update { it.copy(greenToastMessage = msg) }
+                        scheduleBackgroundSync()
                         onSuccess()
                     },
                     onFailure = { err ->
@@ -1030,18 +1158,31 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendChatMessage(senderRole: String, senderName: String, text: String) {
+    fun sendChatMessage(text: String) {
         if (text.isBlank()) return
+        val stateSnap = _uiState.value
+        val claims = stateSnap.userClaims
+        val verifiedRole = when {
+            !stateSnap.isCloudSignedIn || claims == null || claims.isPendingApproval -> {
+                showBanner("Session boutique non vérifiée — envoi refusé")
+                return
+            }
+            claims.isOwner -> "OWNER"
+            claims.isAgent -> "AGENT"
+            else -> {
+                showBanner("Rôle utilisateur invalide")
+                return
+            }
+        }
+        val strings = if (stateSnap.language == AppLanguage.AR) ArabicStrings else FrenchStrings
+        val senderName = claims.email.substringBefore("@").takeIf { it.isNotBlank() }
+            ?: if (verifiedRole == "OWNER") strings.roleOwner else strings.roleAgent
+
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val stateSnap = _uiState.value
-                val effectiveRole = if (stateSnap.isCloudSignedIn && stateSnap.userClaims != null) {
-                    if (stateSnap.userClaims.isOwner) "OWNER" else "AGENT"
-                } else {
-                    senderRole
-                }
-                val res = repository.sendChatMessage(effectiveRole, senderName, text)
+                val res = repository.sendChatMessage(verifiedRole, senderName, text)
                 res.onFailure { err ->
+                    scheduleBackgroundSync()
                     _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Chat send error") }
                 }
             } catch (e: CancellationException) {
@@ -1290,6 +1431,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         greenToastMessage = msg
                     )
                 }
+                scheduleBackgroundSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1306,10 +1448,15 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 operationalStore.reconciliations,
                 localDb.transactionDao().getCashBalanceUSD(),
                 localDb.transactionDao().getCashBalanceCDF()
-            ) { _, reconciliations, cashUsd, cashCdf ->
+            ) { shifts, reconciliations, cashUsd, cashCdf ->
                 val today = TimeUtils.todayKey()
-                val activeShift = operationalStore.getActiveShift(today)
-                val workedHours = operationalStore.computeWorkedHoursForDay(today)
+                val now = TimeUtils.nowMillis()
+                val dayShifts = shifts.filter { it.dateKey == today }
+                val activeShift = dayShifts.firstOrNull { it.checkOutMillis == null }
+                val workedHours = dayShifts.sumOf { shift ->
+                    val end = shift.checkOutMillis ?: now
+                    (end - shift.checkInMillis).coerceAtLeast(0L)
+                }.toDouble() / 3_600_000.0
                 Triple(
                     Triple(activeShift != null, activeShift?.checkInMillis ?: 0L, workedHours),
                     Pair(cashUsd ?: 0.0, cashCdf ?: 0.0),
@@ -1382,6 +1529,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+            scheduleBackgroundSync()
         }
     }
 
@@ -1416,6 +1564,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     if (isArabic) "تم تسجيل مطابقة الصندوق مع وجود فارق" else "Rapprochement Caisse enregistré avec ÉCART"
                 }
                 _uiState.update { it.copy(greenToastMessage = statusMsg) }
+                scheduleBackgroundSync()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1426,4 +1575,40 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+}
+
+internal fun mergeChatRecords(
+    remote: List<ChatMessageRecord>,
+    local: List<ChatEntity>
+): List<ChatMessageRecord> {
+    if (remote.isEmpty()) {
+        return local.sortedBy { it.createdAt }.map {
+            ChatMessageRecord(
+                id = it.remoteId.ifBlank { "local_${it.id}" },
+                senderRole = it.senderRole,
+                senderName = it.senderName,
+                text = it.text,
+                createdAtMillis = it.createdAt,
+                isPendingSync = !it.isSynced
+            )
+        }
+    }
+    val merged = LinkedHashMap<String, ChatMessageRecord>()
+    remote.forEach { record ->
+        merged[record.id] = record.copy(isPendingSync = false)
+    }
+    local.filter { !it.isSynced }.forEach { pending ->
+        val key = pending.remoteId.ifBlank { "local_${pending.id}" }
+        if (!merged.containsKey(key)) {
+            merged[key] = ChatMessageRecord(
+                id = key,
+                senderRole = pending.senderRole,
+                senderName = pending.senderName,
+                text = pending.text,
+                createdAtMillis = pending.createdAt,
+                isPendingSync = true
+            )
+        }
+    }
+    return merged.values.sortedBy { it.createdAtMillis }
 }

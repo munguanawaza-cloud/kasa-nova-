@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "ai-studio-android-kasaaias-f502b3ec-d875-422e-b840-3deca7513d2b",
     "rules": "firestore.rules"
   },
   "functions": {

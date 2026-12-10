@@ -8,7 +8,11 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+import java.util.UUID
 import kotlin.math.abs
+
+private fun atomicRemoteId(prefix: String): String =
+    "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
 @Dao
 interface CustomerDao {
@@ -20,6 +24,9 @@ interface CustomerDao {
 
     @Query("SELECT * FROM customers WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): CustomerEntity?
+
+    @Query("SELECT * FROM customers WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): CustomerEntity?
 
     @Query("SELECT * FROM customers WHERE status = 'POTENTIAL' ORDER BY updated_at DESC")
     suspend fun getPotentialLeads(): List<CustomerEntity>
@@ -41,6 +48,9 @@ interface CustomerDao {
 
     @Query("UPDATE customers SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE customers SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 }
 
 @Dao
@@ -53,6 +63,9 @@ interface ProductDao {
 
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ProductEntity?
+
+    @Query("SELECT * FROM products WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): ProductEntity?
 
     @Query("SELECT * FROM products WHERE is_synced = 0")
     suspend fun getUnsynced(): List<ProductEntity>
@@ -71,6 +84,9 @@ interface ProductDao {
 
     @Query("UPDATE products SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE products SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 
     @Transaction
     suspend fun adjustStockAtomic(
@@ -95,7 +111,8 @@ interface ProductDao {
                 reason = reason,
                 note = note,
                 createdAt = nowMillis,
-                isSynced = false
+                isSynced = false,
+                remoteId = atomicRemoteId("sm")
             )
         )
     }
@@ -115,6 +132,9 @@ interface SaleDao {
     @Query("SELECT * FROM sales WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): SaleEntity?
 
+    @Query("SELECT * FROM sales WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): SaleEntity?
+
     @Query("SELECT * FROM sales WHERE day_key = :dayKey AND is_cancelled = 0")
     suspend fun getByDay(dayKey: String): List<SaleEntity>
 
@@ -129,6 +149,9 @@ interface SaleDao {
 
     @Query("UPDATE sales SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE sales SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 
     @Transaction
     suspend fun recordSaleAndDecrementStock(
@@ -155,7 +178,8 @@ interface SaleDao {
                     currency = sale.currency,
                     paymentDate = sale.createdAt,
                     dayKey = dayKey,
-                    isSynced = false
+                    isSynced = false,
+                    remoteId = atomicRemoteId("inst")
                 )
             )
         }
@@ -196,7 +220,8 @@ interface SaleDao {
                 reason = StockMovementReason.SALE,
                 note = "Vente #$saleId (${sale.customerName})",
                 createdAt = sale.createdAt,
-                isSynced = false
+                isSynced = false,
+                remoteId = atomicRemoteId("sm")
             )
         )
 
@@ -210,7 +235,8 @@ interface SaleDao {
                     currency = sale.currency,
                     paymentDate = sale.createdAt,
                     dayKey = dayKey,
-                    isSynced = false
+                    isSynced = false,
+                    remoteId = atomicRemoteId("inst")
                 )
             )
             val txCurr = if (sale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
@@ -356,7 +382,8 @@ interface SaleDao {
                     reason = StockMovementReason.RETURN,
                     note = "Annulation vente #$saleId: $reason",
                     createdAt = nowMillis,
-                    isSynced = false
+                    isSynced = false,
+                    remoteId = atomicRemoteId("sm")
                 )
             )
         }
@@ -374,7 +401,8 @@ interface SaleDao {
                     category = ExpenseCategory.REFUND,
                     responsibleName = actorName,
                     note = reason.trim(),
-                    isSynced = false
+                    isSynced = false,
+                    remoteId = atomicRemoteId("exp")
                 )
             )
             transactionDao.insertTransaction(
@@ -419,6 +447,9 @@ interface PaymentDao {
     @Query("SELECT * FROM payments WHERE day_key = :dayKey")
     suspend fun getByDay(dayKey: String): List<PaymentEntity>
 
+    @Query("SELECT * FROM payments WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): PaymentEntity?
+
     @Query("SELECT * FROM payments WHERE is_synced = 0")
     suspend fun getUnsynced(): List<PaymentEntity>
 
@@ -427,6 +458,9 @@ interface PaymentDao {
 
     @Query("UPDATE payments SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE payments SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 }
 
 @Dao
@@ -440,6 +474,9 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses WHERE day_key = :dayKey")
     suspend fun getByDay(dayKey: String): List<ExpenseEntity>
 
+    @Query("SELECT * FROM expenses WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): ExpenseEntity?
+
     @Query("SELECT * FROM expenses WHERE is_synced = 0")
     suspend fun getUnsynced(): List<ExpenseEntity>
 
@@ -448,6 +485,9 @@ interface ExpenseDao {
 
     @Query("UPDATE expenses SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE expenses SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 
     @Transaction
     suspend fun recordExpenseAtomic(
@@ -488,6 +528,12 @@ interface ChatDao {
 
     @Query("UPDATE chat_messages SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE chat_messages SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
+
+    @Query("UPDATE chat_messages SET is_synced = 1 WHERE remote_id = :remoteId")
+    suspend fun markSyncedByRemoteId(remoteId: String)
 }
 
 @Dao
@@ -554,6 +600,9 @@ interface WorkShiftDao {
     @Query("SELECT * FROM work_shifts WHERE date_key = :dateKey ORDER BY check_in_millis DESC")
     suspend fun getByDate(dateKey: String): List<WorkShiftEntity>
 
+    @Query("SELECT * FROM work_shifts WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): WorkShiftEntity?
+
     @Query("SELECT * FROM work_shifts WHERE is_synced = 0")
     suspend fun getUnsynced(): List<WorkShiftEntity>
 
@@ -568,12 +617,18 @@ interface WorkShiftDao {
 
     @Query("UPDATE work_shifts SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE work_shifts SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 }
 
 @Dao
 interface CashReconciliationDao {
     @Query("SELECT * FROM cash_reconciliations ORDER BY created_at DESC")
     fun observeAll(): Flow<List<CashReconciliationEntity>>
+
+    @Query("SELECT * FROM cash_reconciliations WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): CashReconciliationEntity?
 
     @Query("SELECT * FROM cash_reconciliations WHERE is_synced = 0")
     suspend fun getUnsynced(): List<CashReconciliationEntity>
@@ -586,6 +641,9 @@ interface CashReconciliationDao {
 
     @Query("UPDATE cash_reconciliations SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE cash_reconciliations SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 }
 
 @Dao
@@ -596,6 +654,9 @@ interface StockMovementDao {
     @Query("SELECT * FROM stock_movements WHERE product_id = :productId ORDER BY created_at DESC")
     fun observeForProduct(productId: Long): Flow<List<StockMovementEntity>>
 
+    @Query("SELECT * FROM stock_movements WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): StockMovementEntity?
+
     @Query("SELECT * FROM stock_movements WHERE is_synced = 0")
     suspend fun getUnsynced(): List<StockMovementEntity>
 
@@ -604,6 +665,9 @@ interface StockMovementDao {
 
     @Query("UPDATE stock_movements SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE stock_movements SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 }
 
 @Dao
@@ -632,6 +696,9 @@ interface CurrencyExchangeDao {
     @Query("SELECT * FROM currency_exchanges ORDER BY created_at DESC")
     fun observeAll(): Flow<List<CurrencyExchangeEntity>>
 
+    @Query("SELECT * FROM currency_exchanges WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): CurrencyExchangeEntity?
+
     @Query("SELECT * FROM currency_exchanges WHERE is_synced = 0")
     suspend fun getUnsynced(): List<CurrencyExchangeEntity>
 
@@ -643,6 +710,9 @@ interface CurrencyExchangeDao {
 
     @Query("UPDATE currency_exchanges SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE currency_exchanges SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 
     @Transaction
     suspend fun recordExchangeAtomic(
@@ -680,3 +750,85 @@ interface CurrencyExchangeDao {
         return id
     }
 }
+
+@Dao
+interface SupplierDebtDao {
+    @Query("SELECT * FROM supplier_debts ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, due_date ASC, created_at DESC")
+    fun observeAll(): Flow<List<SupplierDebtEntity>>
+
+    @Query("SELECT * FROM supplier_debts ORDER BY id ASC")
+    suspend fun getAllNow(): List<SupplierDebtEntity>
+
+    @Query("SELECT * FROM supplier_debts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SupplierDebtEntity?
+
+    @Query("SELECT * FROM supplier_debts WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): SupplierDebtEntity?
+
+    @Query("SELECT * FROM supplier_debts WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<SupplierDebtEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(debt: SupplierDebtEntity): Long
+
+    @Update
+    suspend fun update(debt: SupplierDebtEntity)
+
+    @Query("UPDATE supplier_debts SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
+
+    @Query("UPDATE supplier_debts SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
+
+    @Transaction
+    suspend fun recordSupplierPaymentAtomic(
+        debtId: Long,
+        amount: Double,
+        actorName: String,
+        note: String,
+        nowMillis: Long,
+        dayKey: String,
+        expenseDao: ExpenseDao,
+        transactionDao: TransactionDao
+    ): SupplierDebtEntity {
+        val debt = getById(debtId) ?: throw IllegalStateException("Dette fournisseur introuvable")
+        require(debt.status == SupplierDebtStatus.ACTIVE && debt.remainingAmount > 0.0) {
+            "Cette dette fournisseur est déjà réglée"
+        }
+        require(amount > 0.0 && amount <= debt.remainingAmount + 0.0001) {
+            "Montant invalide pour le règlement fournisseur"
+        }
+        val applied = amount.coerceAtMost(debt.remainingAmount)
+        val newPaid = debt.paidAmount + applied
+        val newRemaining = (debt.remainingAmount - applied).coerceAtLeast(0.0)
+        val newStatus = if (newRemaining <= 0.0001) SupplierDebtStatus.PAID else SupplierDebtStatus.ACTIVE
+
+        val updated = debt.copy(
+            paidAmount = newPaid,
+            remainingAmount = newRemaining,
+            status = newStatus,
+            updatedAt = nowMillis,
+            isSynced = false
+        )
+        update(updated)
+
+        val detailNote = note.trim().ifBlank { "Règlement fournisseur ${debt.supplierName}" }
+        expenseDao.recordExpenseAtomic(
+            expense = ExpenseEntity(
+                title = "Paiement fournisseur: ${debt.supplierName}",
+                amount = applied,
+                currency = debt.currency,
+                expenseDate = nowMillis,
+                dayKey = dayKey,
+                category = ExpenseCategory.SUPPLIES,
+                responsibleName = actorName,
+                note = detailNote,
+                isSynced = false,
+                remoteId = atomicRemoteId("exp")
+            ),
+            transactionDao = transactionDao
+        )
+        return updated
+    }
+}
+

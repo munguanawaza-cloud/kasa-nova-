@@ -1,6 +1,7 @@
 package com.example.utils
 
 import com.example.data.local.CurrencyCode
+import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.SaleEntity
 import kotlin.math.abs
@@ -38,7 +39,7 @@ object OperationalAnalytics {
         workedHours: Double
     ): ContributionMetrics {
         val daySales = sales.filter { it.dayKey == dayKey && !it.isCancelled }
-        val dayExpenses = expenses.filter { it.dayKey == dayKey }
+        val dayExpenses = expenses.filter { it.dayKey == dayKey && it.category != ExpenseCategory.REFUND }
 
         val grossProfitUsd = daySales
             .filter { it.currency == CurrencyCode.USD }

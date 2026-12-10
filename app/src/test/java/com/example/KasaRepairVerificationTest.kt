@@ -67,8 +67,8 @@ class KasaRepairVerificationTest {
     }
 
     @Test
-    fun migration_v5_to_v7_preserves_existing_records_and_adds_v7_ledger_tables() = runTest {
-        val migrationDbName = "migration_test_v5_v7.db"
+    fun migration_v5_to_v8_preserves_existing_records_and_adds_v8_ledger_tables() = runTest {
+        val migrationDbName = "migration_test_v5_v8.db"
         context.deleteDatabase(migrationDbName)
 
         val v5Helper = FrameworkSQLiteOpenHelperFactory().create(
@@ -105,10 +105,11 @@ class KasaRepairVerificationTest {
             assertEquals("Client Lumumba", customers.first().name)
             assertEquals(5, migratedDb.productDao().observeAll().first().first().minStockThreshold)
 
-            // Verify v7 tables are live and queryable
+            // Verify v7 & v8 tables are live and queryable
             assertTrue(migratedDb.stockMovementDao().observeAll().first().isEmpty())
             assertTrue(migratedDb.installmentScheduleDao().observeAll().first().isEmpty())
             assertTrue(migratedDb.currencyExchangeDao().observeAll().first().isEmpty())
+            assertTrue(migratedDb.supplierDebtDao().observeAll().first().isEmpty())
         } finally {
             migratedDb.close()
             context.deleteDatabase(migrationDbName)

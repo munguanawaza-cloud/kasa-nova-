@@ -122,6 +122,15 @@ fun resolveDefaultWebClientId(context: Context): String? = runCatching {
 
 fun hasGoogleSignInConfig(context: Context): Boolean = resolveDefaultWebClientId(context) != null
 
+sealed interface AuthSessionState {
+    data object Loading : AuthSessionState
+    data object Unauthenticated : AuthSessionState
+    data class Authenticated(
+        val uid: String,
+        val email: String? = null
+    ) : AuthSessionState
+}
+
 internal fun safeAuthStateFlow(context: Context): Flow<FirebaseUser?> = callbackFlow {
     if (!hasGoogleSignInConfig(context)) {
         trySend(null)
@@ -141,6 +150,45 @@ internal fun safeAuthStateFlow(context: Context): Flow<FirebaseUser?> = callback
         auth.addAuthStateListener(listener)
     }.onFailure {
         trySend(null)
+        close()
+        return@callbackFlow
+    }
+    awaitClose {
+        runCatching { auth.removeAuthStateListener(listener) }
+    }
+}
+
+fun safeAuthSessionFlow(context: Context): Flow<AuthSessionState> =
+    safeAuthSessionFlowInternal(context) { getFirebaseAuthOrNull(context) }
+
+internal fun safeAuthSessionFlowInternal(
+    context: Context,
+    authProvider: () -> FirebaseAuth?
+): Flow<AuthSessionState> = callbackFlow {
+    trySend(AuthSessionState.Loading)
+    if (!hasGoogleSignInConfig(context)) {
+        trySend(AuthSessionState.Unauthenticated)
+        close()
+        return@callbackFlow
+    }
+    val auth = runCatching { authProvider() }.getOrNull()
+    if (auth == null) {
+        trySend(AuthSessionState.Unauthenticated)
+        close()
+        return@callbackFlow
+    }
+    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val current = runCatching { firebaseAuth.currentUser }.getOrNull()
+        if (current != null) {
+            trySend(AuthSessionState.Authenticated(uid = current.uid, email = current.email))
+        } else {
+            trySend(AuthSessionState.Unauthenticated)
+        }
+    }
+    runCatching {
+        auth.addAuthStateListener(listener)
+    }.onFailure {
+        trySend(AuthSessionState.Unauthenticated)
         close()
         return@callbackFlow
     }
@@ -530,17 +578,22 @@ fun AuthScreen(
                 }
             }
 
-            OutlinedButton(
-                onClick = onAuthSuccess,
-                shape = RoundedCornerShape(16.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("continue_offline_button")
+                    .testTag("auth_mandatory_notice")
             ) {
                 Text(
-                    text = if (isArabic) "متابعة بالوضع المحلي (Room)" else "Continue Offline (Local Room)",
-                    style = MaterialTheme.typography.labelLarge
+                    text = if (isArabic) {
+                        "تسجيل الدخول عبر Google إلزامي للوصول إلى لوحة المتجر والبيانات."
+                    } else {
+                        "La connexion Google est obligatoire pour accéder aux opérations de la boutique."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp)
                 )
             }
         }

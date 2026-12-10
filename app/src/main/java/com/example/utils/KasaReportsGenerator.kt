@@ -14,6 +14,7 @@ import com.example.R
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.DbEncryption
+import com.example.data.local.SupplierDebtStatus
 import com.example.ui.KasaUiState
 import java.io.File
 import java.io.FileOutputStream
@@ -176,29 +177,53 @@ object KasaReportsGenerator {
             }
 
             KasaReportType.OUTSTANDING_DEBTS -> {
-                val debts = state.activeInstallments.filter { !it.isCancelled && it.remainingAmount > 0.0 }
-                val remUsd = debts.filter { it.currency == CurrencyCode.USD }.sumOf { it.remainingAmount }
-                val remCdf = debts.filter { it.currency == CurrencyCode.CDF }.sumOf { it.remainingAmount }
+                val clientDebts = state.activeInstallments.filter { !it.isCancelled && it.remainingAmount > 0.0 }
+                val remClientUsd = clientDebts.filter { it.currency == CurrencyCode.USD }.sumOf { it.remainingAmount }
+                val remClientCdf = clientDebts.filter { it.currency == CurrencyCode.CDF }.sumOf { it.remainingAmount }
+
+                val supDebts = state.supplierDebts.filter {
+                    it.status == SupplierDebtStatus.ACTIVE && it.remainingAmount > 0.0
+                }
+                val remSupUsd = supDebts.filter { it.currency == CurrencyCode.USD }.sumOf { it.remainingAmount }
+                val remSupCdf = supDebts.filter { it.currency == CurrencyCode.CDF }.sumOf { it.remainingAmount }
+
+                val clientRows = clientDebts.map {
+                    val overdue = it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, nowMillis)
+                    listOf(
+                        "CLIENT #KN-${it.id}",
+                        it.customerName,
+                        it.productName,
+                        if (it.dueDate > 0L) TimeUtils.formatDateOnly(it.dueDate) else "-",
+                        if (overdue) "EN RETARD" else "ACTIF",
+                        it.currency,
+                        fmtNum(it.totalPrice, it.currency),
+                        fmtNum(it.paidAmount, it.currency),
+                        fmtNum(it.remainingAmount, it.currency)
+                    )
+                }
+                val supplierRows = supDebts.map {
+                    val overdue = it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, nowMillis)
+                    listOf(
+                        "FOURNISSEUR #SUP-${it.id}",
+                        it.supplierName,
+                        it.description.ifBlank { "-" },
+                        if (it.dueDate > 0L) TimeUtils.formatDateOnly(it.dueDate) else "-",
+                        if (overdue) "ÉCHU" else "À PAYER",
+                        it.currency,
+                        fmtNum(it.totalAmount, it.currency),
+                        fmtNum(it.paidAmount, it.currency),
+                        fmtNum(it.remainingAmount, it.currency)
+                    )
+                }
+
                 ReportRows(
-                    subtitle = "${debts.size} créances actives (hors ventes annulées)",
+                    subtitle = "${clientDebts.size} créances clients · ${supDebts.size} dettes fournisseurs",
                     summaryLines = listOf(
-                        "Créances USD : ${fmtUsd(remUsd)} | Créances CDF : ${fmtCdf(remCdf)}"
+                        "Créances Clients : ${fmtUsd(remClientUsd)} | ${fmtCdf(remClientCdf)}",
+                        "Dettes Fournisseurs : ${fmtUsd(remSupUsd)} | ${fmtCdf(remSupCdf)}"
                     ),
-                    csvHeaders = listOf("Facture", "Client", "Produit", "Échéance", "Statut", "Devise", "Total", "Payé", "Reste"),
-                    rows = debts.map {
-                        val overdue = it.dueDate > 0L && TimeUtils.isOverdue(it.dueDate, nowMillis)
-                        listOf(
-                            "#KN-${it.id}",
-                            it.customerName,
-                            it.productName,
-                            if (it.dueDate > 0L) TimeUtils.formatDateOnly(it.dueDate) else "-",
-                            if (overdue) "EN RETARD" else "ACTIF",
-                            it.currency,
-                            fmtNum(it.totalPrice, it.currency),
-                            fmtNum(it.paidAmount, it.currency),
-                            fmtNum(it.remainingAmount, it.currency)
-                        )
-                    }
+                    csvHeaders = listOf("Type / Réf", "Tiers", "Objet", "Échéance", "Statut", "Devise", "Total", "Payé", "Reste"),
+                    rows = clientRows + supplierRows
                 )
             }
 

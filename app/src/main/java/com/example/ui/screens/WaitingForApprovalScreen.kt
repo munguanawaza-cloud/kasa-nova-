@@ -60,7 +60,6 @@ fun WaitingForApprovalScreen(
     claims: UserClaims,
     onRefreshClaims: () -> Unit,
     onSignOut: () -> Unit,
-    onContinueOffline: () -> Unit,
     isRefreshing: Boolean = false
 ) {
     val context = LocalContext.current
@@ -242,19 +241,6 @@ fun WaitingForApprovalScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Vérifier à nouveau / التحقق مجدداً")
                 }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedButton(
-                onClick = onContinueOffline,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("continue_offline_approval_button")
-            ) {
-                Text("Mode Local (Room Hors-Ligne)")
             }
 
             Spacer(modifier = Modifier.height(10.dp))

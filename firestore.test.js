@@ -5,6 +5,7 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const http = require("node:http");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -19,7 +20,28 @@ const [emulatorHost, emulatorPortStr] = (
 ).split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
+async function waitForEmulatorReady(host, port, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ok = await new Promise((resolve) => {
+      const req = http.get({ host, port, path: "/", timeout: 1000 }, (res) => {
+        res.resume();
+        resolve(res.statusCode >= 200 && res.statusCode < 500);
+      });
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+    });
+    if (ok) return;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`Firestore emulator at ${host}:${port} not ready within ${timeoutMs}ms`);
+}
+
 before(async () => {
+  await waitForEmulatorReady(emulatorHost, emulatorPort);
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
@@ -28,6 +50,10 @@ before(async () => {
       host: emulatorHost,
       port: emulatorPort,
     },
+  });
+  // Warm up rules evaluation path via securityRulesDisabled probe
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("_warmup").doc("ping").set({ ts: Date.now() });
   });
 });
 
@@ -45,11 +71,11 @@ beforeEach(async () => {
 
 test("Unauthenticated users cannot access any shop collection", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("customers").get());
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("products").get());
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("sales").get());
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("cash_drops").get());
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("audit_logs").get());
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("customers").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("products").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("sales").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("cash_drops").get({ source: "server" }));
+  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("audit_logs").get({ source: "server" }));
 });
 
 test("Owner and Agent isolation inside shops/{shopId} follows zero-trust RBAC rules", async () => {
@@ -118,7 +144,7 @@ test("Owner and Agent isolation inside shops/{shopId} follows zero-trust RBAC ru
   );
   await assertFails(agentDb.collection("shops").doc(SHOP_ID).collection("sales").doc("sale_agent_1").delete());
 
-  // Chat role spoofing blocked: agent cannot send senderRole = OWNER
+  // Chat role spoofing, UID spoofing, missing claim, and extra fields strictly blocked
   await assertFails(
     agentDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_spoof").set({
       senderId: AGENT_UID,
@@ -128,12 +154,50 @@ test("Owner and Agent isolation inside shops/{shopId} follows zero-trust RBAC ru
       createdAt: now,
     })
   );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_impersonate").set({
+      senderId: OWNER_UID,
+      senderRole: "AGENT",
+      senderName: "Impersonated",
+      text: "Wrong senderId",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_extra_field").set({
+      senderId: AGENT_UID,
+      senderRole: "AGENT",
+      senderName: "Agent Kolwezi",
+      text: "Client ok",
+      createdAt: now,
+      isAdmin: true,
+    })
+  );
+  const noClaimDb = testEnv.authenticatedContext("pending_user_1", {}).firestore();
+  await assertFails(
+    noClaimDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_no_claim").set({
+      senderId: "pending_user_1",
+      senderRole: "AGENT",
+      senderName: "Pending User",
+      text: "Should fail",
+      createdAt: now,
+    })
+  );
   await assertSucceeds(
     agentDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_valid").set({
       senderId: AGENT_UID,
       senderRole: "AGENT",
       senderName: "Agent Kolwezi",
       text: "Client ok",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("chat_messages").doc("msg_owner_valid").set({
+      senderId: OWNER_UID,
+      senderRole: "OWNER",
+      senderName: "Patron Kolwezi",
+      text: "Bien reçu",
       createdAt: now,
     })
   );
@@ -150,7 +214,90 @@ test("Owner and Agent isolation inside shops/{shopId} follows zero-trust RBAC ru
     ownerDb.collection("shops").doc(SHOP_ID).collection("cash_drop_secrets").doc("drop_1").get()
   );
 
+  // Supplier debts: owner-only write, agent denied
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("supplier_debts").doc("sup_1").set({
+      userId: OWNER_UID,
+      localId: 1,
+      supplierName: "Grossiste Lubumbashi",
+      currency: "USD",
+      totalAmount: 500.0,
+      paidAmount: 0.0,
+      remainingAmount: 500.0,
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("supplier_debts").doc("sup_agent").set({
+      userId: AGENT_UID,
+      supplierName: "Unauthorized Supplier",
+      currency: "USD",
+      totalAmount: 100.0,
+      status: "ACTIVE",
+    })
+  );
+
+  // Work shifts, cash reconciliations, expenses & FX: owner reads all, agent scoped to own userId and cannot mutate reconciliation
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("work_shifts").doc("shift_agent_1").set({
+      userId: AGENT_UID,
+      localId: 1,
+      dateKey: "2026-12-09",
+      userName: "Agent Kolwezi",
+      role: "agent",
+      checkInMillis: 1733740000000,
+      checkOutMillis: 0,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("cash_reconciliations").doc("recon_agent_1").set({
+      userId: AGENT_UID,
+      localId: 1,
+      dateKey: "2026-12-09",
+      expectedUsd: 100,
+      actualUsd: 100,
+      status: "MATCHED",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("cash_reconciliations").doc("recon_agent_1").update({
+      actualUsd: 50,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("expenses").doc("exp_owner_1").set({
+      userId: OWNER_UID,
+      amount: 25,
+      currency: "USD",
+      title: "Loyer",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("expenses").doc("exp_owner_1").get({ source: "server" })
+  );
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("expenses").get({ source: "server" })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("currency_exchanges").doc("fx_agent_bad").set({
+      userId: AGENT_UID,
+      fromAmount: -10,
+      fromCurrency: "USD",
+      toCurrency: "CDF",
+    })
+  );
+  await assertFails(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("audit_logs").doc("audit_1").set({
+      action: "tamper",
+    })
+  );
+
   // Cross-shop access strictly denied
-  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("sales").get());
-  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("customers").get());
+  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("sales").get({ source: "server" }));
+  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("customers").get({ source: "server" }));
 });

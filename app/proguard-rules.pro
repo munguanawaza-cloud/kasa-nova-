@@ -13,10 +13,20 @@
     @androidx.compose.runtime.Composable <methods>;
 }
 
-# Keep SQLCipher
+# Keep SQLCipher (legacy + sqlcipher-android zetetic)
 -keep class net.sqlcipher.** { *; }
 -dontwarn net.sqlcipher.**
+-keep class net.zetetic.** { *; }
+-dontwarn net.zetetic.**
+-keep class androidx.sqlite.** { *; }
 
-# Keep Biometric & Security Crypto
+# Keep Auth, Scan, Biometric & Security Crypto
+-keep class com.example.auth.** { *; }
+-keep class com.example.scan.** { *; }
 -keep class androidx.biometric.** { *; }
 -keep class androidx.security.crypto.** { *; }
+
+# Keep WorkManager & Cloud Sync Workers
+-keep class * extends androidx.work.CoroutineWorker { *; }
+-keep class androidx.work.** { *; }
+-keep class com.example.data.sync.** { *; }

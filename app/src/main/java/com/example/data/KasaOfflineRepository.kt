@@ -19,6 +19,11 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
 import com.example.data.local.StockMovementEntity
 import com.example.data.local.StockMovementReason
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierDebtStatus
+import com.example.data.local.SyncStatus
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
 import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
@@ -26,7 +31,11 @@ import com.example.data.sync.SyncReport
 import com.example.utils.OperationalAnalytics
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.flow.Flow
+import java.util.UUID
 import kotlin.math.abs
+
+private fun newOutboxRemoteId(prefix: String): String =
+    "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
 data class InstallmentPaymentOutcome(
     val updatedSale: SaleEntity,
@@ -57,6 +66,8 @@ class KasaOfflineRepository(
         localDb.installmentScheduleDao().observeForSale(saleId)
     fun observeCurrencyExchanges(): Flow<List<CurrencyExchangeEntity>> =
         localDb.currencyExchangeDao().observeAll()
+    fun observeSupplierDebts(): Flow<List<SupplierDebtEntity>> =
+        localDb.supplierDebtDao().observeAll()
 
     fun observeCashDrops(): Flow<List<CashDropRecord>> = syncManager.observeCashDrops()
     fun observeChatMessages(): Flow<List<ChatMessageRecord>> = syncManager.observeChatMessages()
@@ -80,24 +91,34 @@ class KasaOfflineRepository(
 
     suspend fun sendChatMessage(senderRole: String, senderName: String, text: String): Result<Unit> {
         val cleanText = text.trim()
+        require(cleanText.isNotEmpty()) { "Message vide" }
         val now = TimeUtils.nowMillis()
-        val res = syncManager.sendChatMessage(senderRole, senderName, cleanText)
-        localDb.chatDao().insert(
+        val stableRemoteId = newOutboxRemoteId("msg_$now")
+        val rowId = localDb.chatDao().insert(
             ChatEntity(
-                remoteId = "local_$now",
+                remoteId = stableRemoteId,
                 senderRole = senderRole,
-                senderName = senderName,
+                senderName = senderName.trim().ifBlank { senderRole },
                 text = cleanText,
                 createdAt = now,
-                isSynced = res.isSuccess
+                isSynced = false
             )
         )
+        val res = syncManager.sendChatMessageWithId(
+            docId = stableRemoteId,
+            senderName = senderName,
+            text = cleanText
+        )
+        if (res.isSuccess) {
+            localDb.chatDao().markSyncedWithRemoteId(rowId, stableRemoteId)
+        }
         return res
     }
 
     suspend fun saveCustomer(customer: CustomerEntity): Long {
         val now = TimeUtils.nowMillis()
         val resolvedZone = customer.zone.ifBlank { OperationalAnalytics.extractCustomerZone(customer.address) }
+        val resolvedRemoteId = customer.remoteId.ifBlank { newOutboxRemoteId("cust") }
         val row = customer.copy(
             name = customer.name.trim(),
             phone = customer.phone.trim(),
@@ -106,7 +127,8 @@ class KasaOfflineRepository(
             notes = customer.notes.trim(),
             createdAt = if (customer.createdAt > 0L) customer.createdAt else now,
             isSynced = false,
-            updatedAt = now
+            updatedAt = now,
+            remoteId = resolvedRemoteId
         )
         return if (row.id == 0L) {
             localDb.customerDao().insert(row)
@@ -155,7 +177,8 @@ class KasaOfflineRepository(
                 zone = resolvedZone,
                 createdAt = now,
                 isSynced = false,
-                updatedAt = now
+                updatedAt = now,
+                remoteId = newOutboxRemoteId("cust")
             )
         )
     }
@@ -163,12 +186,14 @@ class KasaOfflineRepository(
     suspend fun saveProduct(product: ProductEntity): Long {
         val now = TimeUtils.nowMillis()
         val previous = if (product.id > 0L) localDb.productDao().getById(product.id) else null
+        val resolvedRemoteId = product.remoteId.ifBlank { previous?.remoteId?.ifBlank { null } ?: newOutboxRemoteId("prod") }
         val row = product.copy(
             name = product.name.trim(),
             sku = product.sku.trim(),
             createdAt = if (product.createdAt > 0L) product.createdAt else (previous?.createdAt?.takeIf { it > 0L } ?: now),
             isSynced = false,
-            updatedAt = now
+            updatedAt = now,
+            remoteId = resolvedRemoteId
         )
         return if (row.id == 0L) {
             val id = localDb.productDao().insert(row)
@@ -183,7 +208,8 @@ class KasaOfflineRepository(
                         reason = StockMovementReason.RESTOCK,
                         note = "Stock initial produit",
                         createdAt = now,
-                        isSynced = false
+                        isSynced = false,
+                        remoteId = newOutboxRemoteId("sm")
                     )
                 )
             }
@@ -202,7 +228,8 @@ class KasaOfflineRepository(
                         reason = if (delta > 0) StockMovementReason.RESTOCK else StockMovementReason.ADJUSTMENT,
                         note = "Mise à jour inventaire",
                         createdAt = now,
-                        isSynced = false
+                        isSynced = false,
+                        remoteId = newOutboxRemoteId("sm")
                     )
                 )
             }
@@ -290,7 +317,8 @@ class KasaOfflineRepository(
                 isCancelled = false,
                 createdAt = now,
                 dayKey = dayKey,
-                isSynced = false
+                isSynced = false,
+                remoteId = newOutboxRemoteId("sale")
             )
 
             val insertedId = localDb.saleDao().recordSaleFullAtomic(
@@ -389,7 +417,8 @@ class KasaOfflineRepository(
                 currency = freshSale.currency,
                 paymentDate = now,
                 dayKey = dayKey,
-                isSynced = false
+                isSynced = false,
+                remoteId = newOutboxRemoteId("inst")
             )
             val pointsAwarded = if (earlyBird) 15 else 0
 
@@ -472,7 +501,8 @@ class KasaOfflineRepository(
                 responsibleName = responsibleName.trim(),
                 note = note.trim(),
                 receiptUri = receiptUri.trim(),
-                isSynced = false
+                isSynced = false,
+                remoteId = newOutboxRemoteId("exp")
             ),
             transactionDao = localDb.transactionDao()
         )
@@ -503,7 +533,8 @@ class KasaOfflineRepository(
                 note = note.trim(),
                 createdAt = now,
                 dayKey = TimeUtils.todayKey(now),
-                isSynced = false
+                isSynced = false,
+                remoteId = newOutboxRemoteId("fx")
             )
             val id = localDb.currencyExchangeDao().recordExchangeAtomic(entity, localDb.transactionDao())
             Result.success(entity.copy(id = id))
@@ -535,13 +566,73 @@ class KasaOfflineRepository(
         }
     }
 
+    suspend fun saveSupplierDebt(
+        supplierName: String,
+        phone: String,
+        description: String,
+        currency: String,
+        totalAmount: Double,
+        dueDateMillis: Long = TimeUtils.defaultDueDateMillis()
+    ): Result<SupplierDebtEntity> {
+        return try {
+            val cleanName = supplierName.trim()
+            require(cleanName.isNotBlank()) { "Nom du fournisseur requis" }
+            require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) { "Devise invalide" }
+            require(totalAmount > 0.0) { "Montant invalide" }
+            val now = TimeUtils.nowMillis()
+            val entity = SupplierDebtEntity(
+                remoteId = "sup_${now}_${cleanName.hashCode().toUInt()}",
+                supplierName = cleanName,
+                phone = phone.trim(),
+                description = description.trim(),
+                currency = currency,
+                totalAmount = totalAmount,
+                paidAmount = 0.0,
+                remainingAmount = totalAmount,
+                dueDate = dueDateMillis,
+                status = SupplierDebtStatus.ACTIVE,
+                createdAt = now,
+                updatedAt = now,
+                isSynced = false
+            )
+            val id = localDb.supplierDebtDao().insert(entity)
+            Result.success(entity.copy(id = id))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun paySupplierDebt(
+        debtId: Long,
+        amount: Double,
+        actorName: String = "Propriétaire",
+        note: String = ""
+    ): Result<SupplierDebtEntity> {
+        return try {
+            val now = TimeUtils.nowMillis()
+            val updated = localDb.supplierDebtDao().recordSupplierPaymentAtomic(
+                debtId = debtId,
+                amount = amount,
+                actorName = actorName,
+                note = note,
+                nowMillis = now,
+                dayKey = TimeUtils.todayKey(now),
+                expenseDao = localDb.expenseDao(),
+                transactionDao = localDb.transactionDao()
+            )
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun getCustomerById(id: Long): CustomerEntity? = localDb.customerDao().getById(id)
 
     suspend fun getTodayContextForAi(): TodayBusinessSnapshot {
         val today = TimeUtils.todayKey()
         val sales = localDb.saleDao().getByDay(today).filter { !it.isCancelled }
         val payments = localDb.paymentDao().getByDay(today)
-        val expenses = localDb.expenseDao().getByDay(today)
+        val expenses = localDb.expenseDao().getByDay(today).filter { it.category != ExpenseCategory.REFUND }
 
         val usdSales = sales.filter { it.currency == CurrencyCode.USD }
         val cdfSales = sales.filter { it.currency == CurrencyCode.CDF }
@@ -690,7 +781,7 @@ class KasaOfflineRepository(
             )
         )
 
-        localDb.saleDao().insertSale(
+        val sale1Id = localDb.saleDao().insertSale(
             SaleEntity(
                 customerId = c1,
                 productId = p1,
@@ -711,7 +802,20 @@ class KasaOfflineRepository(
                 dayKey = today
             )
         )
-        localDb.saleDao().insertSale(
+        localDb.transactionDao().insertTransaction(
+            TransactionEntity(
+                type = TransactionType.SALE,
+                amount = 30.0,
+                currency = CurrencyType.USD,
+                paymentChannel = PaymentChannel.CASH_USD,
+                customerName = "Dépôt Mwamba",
+                costOfGoods = 56.0,
+                description = "Vente #$sale1Id: Mixeur Électrique Pro 2L (x2)",
+                timestamp = now,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+        val sale2Id = localDb.saleDao().insertSale(
             SaleEntity(
                 customerId = c2,
                 productId = p2,
@@ -732,9 +836,22 @@ class KasaOfflineRepository(
                 dayKey = today
             )
         )
-        localDb.paymentDao().insert(
+        localDb.transactionDao().insertTransaction(
+            TransactionEntity(
+                type = TransactionType.SALE,
+                amount = 95000.0,
+                currency = CurrencyType.CDF,
+                paymentChannel = PaymentChannel.CASH_CDF,
+                customerName = "Boutique Dilala Beauté",
+                costOfGoods = 153000.0,
+                description = "Vente #$sale2Id: Coffret Soin & Lissage Beauté (x3)",
+                timestamp = now,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+        val payId = localDb.paymentDao().insert(
             PaymentEntity(
-                saleId = 1L,
+                saleId = sale1Id,
                 customerName = "Dépôt Mwamba",
                 amount = 85.0,
                 discountApplied = 0.0,
@@ -743,8 +860,20 @@ class KasaOfflineRepository(
                 dayKey = today
             )
         )
-        localDb.expenseDao().insert(
-            ExpenseEntity(
+        localDb.transactionDao().insertTransaction(
+            TransactionEntity(
+                type = TransactionType.COLLECTION,
+                amount = 85.0,
+                currency = CurrencyType.USD,
+                paymentChannel = PaymentChannel.CASH_USD,
+                customerName = "Dépôt Mwamba",
+                description = "Encaissement #REC-$payId vente #$sale1Id",
+                timestamp = now,
+                syncStatus = SyncStatus.PENDING
+            )
+        )
+        localDb.expenseDao().recordExpenseAtomic(
+            expense = ExpenseEntity(
                 title = "Carburant livraison Kolwezi",
                 amount = 10.0,
                 currency = CurrencyCode.USD,
@@ -752,7 +881,8 @@ class KasaOfflineRepository(
                 dayKey = today,
                 category = ExpenseCategory.FUEL,
                 responsibleName = "Agent Kolwezi"
-            )
+            ),
+            transactionDao = localDb.transactionDao()
         )
     }
 }

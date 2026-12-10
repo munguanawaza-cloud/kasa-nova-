@@ -118,13 +118,13 @@ class KasaOperationalMetricsTest {
         val endMillis = startMillis + 7_200_000L // +2 hours
 
         val shift = store.checkIn(userName = "Moussa", role = "collector", nowMillis = startMillis)
-        assertNotNull(store.getActiveShift())
+        assertNotNull(store.getActiveShift(dateKey = shift.dateKey))
         assertEquals("Moussa", shift.userName)
 
         val closed = store.checkOut(nowMillis = endMillis)
         assertNotNull(closed)
-        assertNull(store.getActiveShift())
-        assertEquals(2.0, store.computeWorkedHoursForDay(nowMillis = endMillis), 0.01)
+        assertNull(store.getActiveShift(dateKey = shift.dateKey))
+        assertEquals(2.0, store.computeWorkedHoursForDay(dateKey = shift.dateKey, nowMillis = endMillis), 0.01)
 
         val rec = store.saveReconciliation(
             userName = "Caissier",

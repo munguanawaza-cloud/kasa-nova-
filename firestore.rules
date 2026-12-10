@@ -68,7 +68,7 @@ service cloud.firestore {
             'customerName', 'productName', 'customerSource', 'type', 'quantity',
             'totalPrice', 'profitAmount', 'paidAmount', 'remainingAmount', 'dueDate',
             'signaturePath', 'isGiveawayEntry', 'installmentCount', 'isCancelled',
-            'cancellationReason', 'cancelledAt', 'dayKey', 'createdAt', 'updatedAt'
+            'cancellationReason', 'cancelledAt', 'dayKey', 'createdAt', 'updatedAt', 'remoteId'
           ])
           && (!('customerName' in request.resource.data) || (request.resource.data.customerName is string && request.resource.data.customerName.size() <= 120))
           && (!('productName' in request.resource.data) || (request.resource.data.productName is string && request.resource.data.productName.size() <= 120))
@@ -103,7 +103,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasAll(['userId', 'amount', 'currency'])
           && request.resource.data.keys().hasOnly([
             'userId', 'amount', 'currency', 'localId', 'title', 'category',
-            'responsibleName', 'note', 'receiptUri', 'dayKey', 'createdAt', 'updatedAt'
+            'responsibleName', 'note', 'receiptUri', 'dayKey', 'createdAt', 'updatedAt', 'remoteId'
           ])
           && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200));
         allow update, delete: if isOwner(shopId);
@@ -135,10 +135,32 @@ service cloud.firestore {
       match /chat_messages/{messageId} {
         allow read: if isShopMember(shopId);
         allow create: if isShopMember(shopId)
+          && request.resource.data.keys().hasAll(['senderId', 'senderRole', 'senderName', 'text', 'createdAt'])
+          && request.resource.data.keys().hasOnly([
+            'senderId', 'senderRole', 'senderName', 'text', 'createdAt', 'updatedAt', 'localId', 'remoteId'
+          ])
+          && request.resource.data.senderId is string
           && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderRole is string
           && request.resource.data.senderRole == (isOwner(shopId) ? 'OWNER' : 'AGENT')
-          && request.resource.data.text is string && request.resource.data.text.size() <= 1000;
-        allow update, delete: if isOwner(shopId);
+          && request.resource.data.senderName is string
+          && request.resource.data.senderName.size() > 0
+          && request.resource.data.senderName.size() <= 80
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 1000
+          && request.resource.data.createdAt is timestamp
+          && request.resource.data.createdAt <= request.time
+          && (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time));
+        allow update: if isOwner(shopId)
+          && request.resource.data.senderId == resource.data.senderId
+          && request.resource.data.senderRole == resource.data.senderRole
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 1000;
+        allow delete: if isOwner(shopId);
       }
 
       match /work_shifts/{shiftId} {
@@ -168,6 +190,18 @@ service cloud.firestore {
         allow create: if isShopMember(shopId)
           && request.resource.data.userId == request.auth.uid;
         allow update, delete: if isOwner(shopId);
+      }
+
+      // Supplier debts: owner-managed liabilities separated by currency (USD / CDF)
+      match /supplier_debts/{debtId} {
+        allow read: if isShopMember(shopId);
+        allow create, update: if isOwner(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.supplierName is string && request.resource.data.supplierName.size() > 0 && request.resource.data.supplierName.size() <= 120
+          && request.resource.data.totalAmount is number && request.resource.data.totalAmount > 0
+          && request.resource.data.currency in ['USD', 'CDF']
+          && request.resource.data.status in ['ACTIVE', 'PAID'];
+        allow delete: if isOwner(shopId);
       }
 
       // Cash drops: read only for the shop owner, or the agent whose uid == resource.data.userId; write: false

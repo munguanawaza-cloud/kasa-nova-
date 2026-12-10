@@ -135,7 +135,7 @@ fun OwnerDashboardScreen(
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
+    val isAgentLocked = state.isOwnerActionRestricted
 
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showSqliteExportDialog by remember { mutableStateOf(false) }
@@ -327,6 +327,7 @@ fun OwnerDashboardScreen(
                             Text("COGS: ${formatUsd(fs.cogsUsd)} | Marge: ${formatUsd(fs.grossProfitUsd)}", style = MaterialTheme.typography.labelSmall)
                             Text("Dépenses: ${formatUsd(fs.totalExpensesUsd)}", style = MaterialTheme.typography.labelSmall)
                             Text("Net: ${formatUsd(fs.netProfitUsd)} | Caisse: ${formatUsd(fs.expectedCashUsd)}", style = MaterialTheme.typography.labelSmall, color = SovereignGold, fontWeight = FontWeight.Bold)
+                            Text("Clients: ${formatUsd(fs.activeDebtsUsd)} | Fourn.: ${formatUsd(fs.supplierDebtsUsd)}", style = MaterialTheme.typography.labelSmall)
                             Text("Stock Coût: ${formatUsd(fs.stockCostValueUsd)} → ${formatUsd(fs.stockRetailValueUsd)}", style = MaterialTheme.typography.labelSmall)
                         }
                         Column(
@@ -342,6 +343,7 @@ fun OwnerDashboardScreen(
                             Text("Enc: ${formatCdf(fs.collectionsCdf)}", style = MaterialTheme.typography.labelSmall)
                             Text("COGS: ${formatCdf(fs.cogsCdf)} | Net: ${formatCdf(fs.netProfitCdf)}", style = MaterialTheme.typography.labelSmall, color = SovereignGold, fontWeight = FontWeight.Bold)
                             Text("Caisse: ${formatCdf(fs.expectedCashCdf)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Clients: ${formatCdf(fs.activeDebtsCdf)} | Fourn.: ${formatCdf(fs.supplierDebtsCdf)}", style = MaterialTheme.typography.labelSmall)
                             Text("Stock Coût: ${formatCdf(fs.stockCostValueCdf)}", style = MaterialTheme.typography.labelSmall)
                         }
                     }

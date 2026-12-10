@@ -136,7 +136,11 @@ data class KasaStrings(
     val editCustomer: String,
     val cancelSaleRestock: String,
     val stockMovementsTitle: String,
-    val ownerOnlyActionNotice: String
+    val ownerOnlyActionNotice: String,
+    val supplierDebtsTitle: String,
+    val addSupplierDebt: String,
+    val paySupplierDebt: String,
+    val supplierNameLabel: String
 )
 
 val FrenchStrings = KasaStrings(
@@ -268,7 +272,11 @@ val FrenchStrings = KasaStrings(
     editCustomer = "Modifier Client",
     cancelSaleRestock = "Annuler & Restocker",
     stockMovementsTitle = "Mouvements de Stock",
-    ownerOnlyActionNotice = "Action réservée au Propriétaire (OWNER)"
+    ownerOnlyActionNotice = "Action réservée au Propriétaire (OWNER)",
+    supplierDebtsTitle = "Dettes Fournisseurs",
+    addSupplierDebt = "Nouvelle Dette Fournisseur",
+    paySupplierDebt = "Régler",
+    supplierNameLabel = "Nom du fournisseur"
 )
 
 val ArabicStrings = KasaStrings(
@@ -400,7 +408,11 @@ val ArabicStrings = KasaStrings(
     editCustomer = "تعديل بيانات العميل",
     cancelSaleRestock = "إلغاء وإرجاع للمخزون",
     stockMovementsTitle = "حركات المخزون",
-    ownerOnlyActionNotice = "هذا الإجراء مخصص للمالك فقط (OWNER)"
+    ownerOnlyActionNotice = "هذا الإجراء مخصص للمالك فقط (OWNER)",
+    supplierDebtsTitle = "ديون الموردين",
+    addSupplierDebt = "إضافة دين مورد",
+    paySupplierDebt = "سداد دفعة",
+    supplierNameLabel = "اسم المورد"
 )
 
 val LocalKasaStrings = staticCompositionLocalOf { ArabicStrings }

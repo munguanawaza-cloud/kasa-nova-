@@ -32,6 +32,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -57,9 +62,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.data.local.CurrencyCode
 import com.example.data.local.ProductCategory
 import com.example.data.local.ProductEntity
 import com.example.data.local.StockMovementEntity
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierDebtStatus
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.OverdueCrimson
@@ -86,15 +94,19 @@ fun InventoryScreen(
         installmentPriceCdf: Double,
         minStockThreshold: Int
     ) -> Unit,
-    onAdjustStock: (ProductEntity, Int) -> Unit
+    onAdjustStock: (ProductEntity, Int) -> Unit,
+    onSaveSupplierDebt: (String, String, String, String, Double, Int) -> Unit = { _, _, _, _, _, _ -> },
+    onPaySupplierDebt: (Long, Double, String) -> Unit = { _, _, _ -> }
 ) {
     val strings = LocalKasaStrings.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val isAgentLocked = state.isCloudSignedIn && state.userClaims?.isAgent == true
+    val isAgentLocked = state.isOwnerActionRestricted
     var selectedFilter by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAddSupplierDebtDialog by remember { mutableStateOf(false) }
+    var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var movementsProduct by remember { mutableStateOf<ProductEntity?>(null) }
 
     val filteredProducts = remember(state.products, selectedFilter, searchQuery) {
@@ -108,18 +120,33 @@ fun InventoryScreen(
         }
     }
 
+    val filteredSupplierDebts = remember(state.supplierDebts, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) state.supplierDebts
+        else state.supplierDebts.filter {
+            it.supplierName.lowercase().contains(q) || it.description.lowercase().contains(q)
+        }
+    }
+
     Scaffold(
         floatingActionButton = {
             if (!isAgentLocked) {
                 FloatingActionButton(
                     onClick = {
-                        editingProduct = null
-                        showAddDialog = true
+                        if (selectedFilter == "SUPPLIERS") {
+                            showAddSupplierDebtDialog = true
+                        } else {
+                            editingProduct = null
+                            showAddDialog = true
+                        }
                     },
                     containerColor = SovereignGold,
                     modifier = Modifier.testTag("add_product_fab")
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = strings.addProduct)
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = if (selectedFilter == "SUPPLIERS") strings.addSupplierDebt else strings.addProduct
+                    )
                 }
             }
         }
@@ -181,7 +208,8 @@ fun InventoryScreen(
                     "ALL" to strings.categoryAll,
                     ProductCategory.CUISINE to strings.categoryCuisine,
                     ProductCategory.BEAUTE to strings.categoryBeaute,
-                    ProductCategory.MAISON to strings.categoryMaison
+                    ProductCategory.MAISON to strings.categoryMaison,
+                    "SUPPLIERS" to strings.supplierDebtsTitle
                 )
                 chips.forEach { (key, label) ->
                     FilterChip(
@@ -204,6 +232,85 @@ fun InventoryScreen(
                 contentPadding = PaddingValues(bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (selectedFilter == "SUPPLIERS") {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, SovereignGold.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = strings.supplierDebtsTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SovereignGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "USD: ${formatUsd(state.supplierDebtsUsd)} · CDF: ${formatCdf(state.supplierDebtsCdf)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (!isAgentLocked) {
+                                    Button(
+                                        onClick = { showAddSupplierDebtDialog = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                                        modifier = Modifier.testTag("add_supplier_debt_button")
+                                    ) {
+                                        Text(strings.addSupplierDebt)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    items(filteredSupplierDebts, key = { "sup_${it.id}" }) { debt ->
+                        val isPaid = debt.status == SupplierDebtStatus.PAID || debt.remainingAmount <= 0.0
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, if (isPaid) UsdEmerald.copy(alpha = 0.4f) else OverdueCrimson.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("supplier_debt_card_${debt.id}")
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = debt.supplierName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (isPaid) "PAID" else debt.currency,
+                                        color = if (isPaid) UsdEmerald else SovereignGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (debt.description.isNotBlank()) {
+                                    Text(debt.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                val remLabel = if (debt.currency == CurrencyCode.USD) formatUsd(debt.remainingAmount) else formatCdf(debt.remainingAmount)
+                                val totLabel = if (debt.currency == CurrencyCode.USD) formatUsd(debt.totalAmount) else formatCdf(debt.totalAmount)
+                                Text(
+                                    text = if (isArabic) "المتبقي: $remLabel / الإجمالي: $totLabel" else "Reste : $remLabel / Total : $totLabel",
+                                    color = if (isPaid) UsdEmerald else OverdueCrimson,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (!isPaid && !isAgentLocked) {
+                                    OutlinedButton(
+                                        onClick = { payingSupplierDebt = debt },
+                                        modifier = Modifier.testTag("pay_supplier_debt_${debt.id}")
+                                    ) {
+                                        Text(strings.paySupplierDebt)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
                 items(filteredProducts, key = { it.id }) { product ->
                     val lowStock = product.isLowStock
                     Card(
@@ -344,6 +451,7 @@ fun InventoryScreen(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -356,6 +464,29 @@ fun InventoryScreen(
             onSave = { id, name, category, costUsd, costCdf, priceUsd, priceCdf, stockQty, videoUrl, sku, instUsd, instCdf, minThresh ->
                 onSaveProduct(id, name, category, costUsd, costCdf, priceUsd, priceCdf, stockQty, videoUrl, sku, instUsd, instCdf, minThresh)
                 showAddDialog = false
+            }
+        )
+    }
+
+    if (showAddSupplierDebtDialog) {
+        SupplierDebtEditorDialog(
+            isArabic = isArabic,
+            onDismiss = { showAddSupplierDebtDialog = false },
+            onSave = { supplierName, phone, description, currency, amount, dueDays ->
+                onSaveSupplierDebt(supplierName, phone, description, currency, amount, dueDays)
+                showAddSupplierDebtDialog = false
+            }
+        )
+    }
+
+    payingSupplierDebt?.let { targetDebt ->
+        SupplierDebtPaymentDialog(
+            debt = targetDebt,
+            isArabic = isArabic,
+            onDismiss = { payingSupplierDebt = null },
+            onConfirm = { amount, note ->
+                onPaySupplierDebt(targetDebt.id, amount, note)
+                payingSupplierDebt = null
             }
         )
     }
@@ -637,3 +768,176 @@ private fun ProductEditorDialog(
         }
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SupplierDebtEditorDialog(
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (supplierName: String, phone: String, description: String, currency: String, amount: Double, dueDays: Int) -> Unit
+) {
+    val strings = LocalKasaStrings.current
+    var supplierName by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var currency by remember { mutableStateOf(CurrencyCode.USD) }
+    var currencyExpanded by remember { mutableStateOf(false) }
+    var amountText by remember { mutableStateOf("") }
+    var dueDaysText by remember { mutableStateOf("30") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.addSupplierDebt) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = supplierName,
+                    onValueChange = { supplierName = it },
+                    label = { Text(strings.supplierNameLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text(strings.phone) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text(if (isArabic) "الوصف / البضاعة" else "Description / Facture") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ExposedDropdownMenuBox(
+                    expanded = currencyExpanded,
+                    onExpandedChange = { currencyExpanded = !currencyExpanded }
+                ) {
+                    OutlinedTextField(
+                        value = currency,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(if (isArabic) "العملة" else "Devise") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = currencyExpanded,
+                        onDismissRequest = { currencyExpanded = false }
+                    ) {
+                        listOf(CurrencyCode.USD, CurrencyCode.CDF).forEach { code ->
+                            DropdownMenuItem(
+                                text = { Text(code) },
+                                onClick = {
+                                    currency = code
+                                    currencyExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = { Text(if (isArabic) "المبلغ" else "Montant") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = dueDaysText,
+                        onValueChange = { dueDaysText = it },
+                        label = { Text(if (isArabic) "أيام الاستحقاق" else "Échéance (j)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amount = amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
+                    val days = (dueDaysText.toIntOrNull() ?: 30).coerceAtLeast(1)
+                    if (supplierName.isNotBlank() && amount > 0.0) {
+                        onSave(supplierName, phone, description, currency, amount, days)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = SovereignGold)
+            ) {
+                Text(strings.save)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+        }
+    )
+}
+
+@Composable
+private fun SupplierDebtPaymentDialog(
+    debt: SupplierDebtEntity,
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (amount: Double, note: String) -> Unit
+) {
+    val strings = LocalKasaStrings.current
+    var amountText by remember { mutableStateOf(debt.remainingAmount.toString()) }
+    var note by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${strings.paySupplierDebt} · ${debt.supplierName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (isArabic) {
+                        "المتبقي للسداد: ${debt.remainingAmount} ${debt.currency}"
+                    } else {
+                        "Reste à payer : ${debt.remainingAmount} ${debt.currency}"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    color = SovereignGold
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("${strings.paymentAmount} (${debt.currency})") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(if (isArabic) "ملاحظة (اختياري)" else "Note (Optionnel)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
+                    if (amt > 0.0) {
+                        onConfirm(amt, note)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = UsdEmerald)
+            ) {
+                Text(strings.confirmPayment)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+        }
+    )
+}
+

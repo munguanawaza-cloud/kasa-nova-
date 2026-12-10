@@ -17,26 +17,27 @@ To protect sensitive financial records and cash drop OTP verification against un
 
 ## 2. Firestore Security Rules & Zero-Trust Architecture
 - **Default Deny**: All paths default to `allow read, write: if false;`.
-- **Tenant Isolation**: All operational data is scoped under `/shops/{shopId}/...`.
-- **Custom Claims Authorization**: User roles (`owner` vs `agent`) are governed exclusively by Firebase Auth Custom Claims (`request.auth.token.role`), preventing client-side privilege tampering.
+- **Named Database & Tenant Isolation**: Uses dedicated Firestore database `ai-studio-android-kasaaias-f502b3ec-d875-422e-b840-3deca7513d2b`, with operational data scoped under `/shops/{shopId}/...`.
+- **Custom Claims Authorization**: User roles (`owner` vs `agent`) are governed exclusively by Firebase Auth Custom Claims (`request.auth.token.role`), preventing client-side privilege tampering and gating owner-only ledgers (including `expenses`, `supplier_debts`, `cash_reconciliations`, and `currency_exchanges`).
 - **Field-Level Protection**: Clients are strictly prohibited from writing or mutating `status`, `otpHash`, `confirmedAt`, or audit metadata on cash drops.
 
 ---
 
 ## 3. App Check & API Key Protection
-- **App Check**: Enforces Play Integrity attestation for Firestore, Cloud Functions, and Firebase AI (`Firebase.ai`), utilizing the Debug provider only in debug builds.
+- **App Check**: Enforces Play Integrity attestation for Firestore, Cloud Functions, and Firebase AI (`Firebase.ai`), utilizing the Debug provider only in debug builds (`BuildConfig.DEBUG`).
 - **API Key Restriction**: The Firebase API key must be restricted in the Google Cloud Console to the application package name (`com.aistudio.kasanova.hmkgwz`) and release signing certificate SHA-1 fingerprint.
 - **Gemini Integration**: All AI interactions (Lead Finder, Swahili Pitch, AI Advisor) flow securely through Firebase AI with App Check attestation and verified model IDs (`gemini-3.8-flash`).
 
 ---
 
-## 4. Local Data Protection & Biometric Authentication
-- **Secure Storage**: Sensitive preferences are stored via `EncryptedSharedPreferences`.
+## 4. Local Data Protection, SQLCipher & Biometric Authentication
+- **SQLCipher Database Encryption**: Production `KasaDatabase` encrypts SQLite data at rest via SQLCipher (`net.sqlcipher.database.SupportFactory`). Passphrases are 256-bit random secrets protected by Android Keystore (`MasterKey.KeyScheme.AES256_GCM`) inside `EncryptedSharedPreferences` (`db_secure_prefs`), with non-destructive guards preventing key resets while an encrypted database file exists.
+- **Secure Storage**: Sensitive preferences and cached offline claims are stored via `EncryptedSharedPreferences` (`KasaPreferences`).
 - **Biometric Prompt**: `BiometricPrompt` (with device-credential fallback) is required before confirming or creating cash drops and upon accessing the owner dashboard.
 
 ---
 
 ## 5. Release Build Hardening & Compliance
-- **R8 Obfuscation & Minification**: Enabled with precise ProGuard keep rules preserving Room database entities/DAOs and Firebase metadata.
+- **R8 Obfuscation & Minification**: Enabled with precise ProGuard keep rules preserving Room database entities/DAOs, SQLCipher native JNI hooks, Credential Manager/Auth classes, and Firebase metadata.
 - **App Bundle (AAB)**: Configured for App Bundle delivery with ABI splits to maintain an optimized APK footprint well below 25 MB.
 - **Manifest Security**: `android:debuggable="false"` and `android:allowBackup="false"`, backed by strict backup and data extraction rules excluding sensitive local database files.

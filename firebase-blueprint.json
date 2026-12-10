@@ -132,34 +132,54 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "senderRole", "senderName", "text", "createdAt", "updatedAt"]
+    },
+    "SupplierDebt": {
+      "title": "SupplierDebt",
+      "description": "Supplier payable ledger strictly separated in USD or CDF",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "supplierName": { "type": "string" },
+        "currency": { "type": "string", "enum": ["USD", "CDF"] },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAID"] }
+      },
+      "required": ["userId", "supplierName", "currency", "totalAmount", "status"]
     }
   },
   "firestore": {
-    "/users/{userId}/customers/{customerId}": {
+    "/shops/{shopId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },
       "description": "Synced CRM customers"
     },
-    "/users/{userId}/products/{productId}": {
+    "/shops/{shopId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Synced inventory products"
     },
-    "/users/{userId}/sales/{saleId}": {
+    "/shops/{shopId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/Sale" },
       "description": "Synced cash and installment sales"
     },
-    "/users/{userId}/payments/{paymentId}": {
+    "/shops/{shopId}/installments/{installmentId}": {
       "schema": { "$ref": "#/entities/Payment" },
       "description": "Synced payment collections"
     },
-    "/users/{userId}/expenses/{expenseId}": {
+    "/shops/{shopId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/Expense" },
       "description": "Synced daily expenses"
     },
-    "/users/{userId}/cash_drops/{dropId}": {
+    "/shops/{shopId}/supplier_debts/{debtId}": {
+      "schema": { "$ref": "#/entities/SupplierDebt" },
+      "description": "Synced supplier debts"
+    },
+    "/shops/{shopId}/cash_drops/{dropId}": {
       "schema": { "$ref": "#/entities/CashDrop" },
       "description": "Safe Box cash drops awaiting or completed with OTP"
     },
-    "/users/{userId}/chat_messages/{msgId}": {
+    "/shops/{shopId}/chat_messages/{msgId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Real-time Owner and Agent chat messages"
     }

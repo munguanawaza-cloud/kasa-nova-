@@ -1,4 +1,4 @@
-name: Build KASA NOVA APK
+name: KASA NOVA Android CI
 
 on:
   push:
@@ -8,7 +8,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  debug-ci:
+    name: Debug Unit Tests & APK
     runs-on: ubuntu-latest
 
     steps:
@@ -19,20 +20,14 @@ jobs:
       env:
         GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
       run: |
-        echo "Checking required Android files..."
         test -f settings.gradle.kts
         test -f build.gradle.kts
         test -f app/build.gradle.kts
         test -f gradle/libs.versions.toml
         if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
           printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
         fi
-        if [ -f app/google-services.json ]; then
-          echo "Found app/google-services.json"
-        else
-          echo "::warning::app/google-services.json is missing; APK will build, but Google Sign-In requires uploading app/google-services.json or setting the GOOGLE_SERVICES_JSON secret."
-        fi
+        test -f app/google-services.json
 
     - name: Set up JDK 21
       uses: actions/setup-java@v4
@@ -50,21 +45,90 @@ jobs:
       with:
         gradle-version: '9.3.1'
 
-    - name: Build Debug APK
+    - name: Restore or Generate Debug Keystore
+      env:
+        DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
       run: |
-        if [ -x "./gradlew" ]; then
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon
-        else
-          gradle testDebugUnitTest assembleDebug --no-daemon
+        mkdir -p ~/.android
+        if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > ~/.android/debug.keystore
+          cp ~/.android/debug.keystore app/debug.keystore
+        elif [ ! -f ~/.android/debug.keystore ]; then
+          keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
         fi
+        keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1|SHA256"
 
-    - name: Verify APK artifact
-      run: test -s app/build/outputs/apk/debug/app-debug.apk
+    - name: Run Unit Tests & Build Debug APK
+      run: gradle testDebugUnitTest assembleDebug --no-daemon
 
-    - name: Upload APK
+    - name: Upload Debug APK
       uses: actions/upload-artifact@v4
       with:
         name: KASA-NOVA-Debug-APK
         path: app/build/outputs/apk/debug/app-debug.apk
         if-no-files-found: error
         retention-days: 14
+
+  release-ci:
+    name: Signed Release AAB & APK
+    needs: debug-ci
+    if: github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Restore Firebase config from Secret
+      env:
+        GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      run: |
+        if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+        fi
+        test -f app/google-services.json
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    - name: Setup Android SDK
+      uses: android-actions/setup-android@v3
+      with:
+        packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '9.3.1'
+
+    - name: Build Signed Release AAB & APK (External Secrets Only)
+      env:
+        RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      run: |
+        if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+          echo "::error::Missing RELEASE_KEYSTORE_* GitHub Secrets. Aborting signed release build."
+          exit 1
+        fi
+        printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > /tmp/kasa-release.keystore
+        trap 'rm -f /tmp/kasa-release.keystore' EXIT
+        gradle bundleRelease assembleRelease --no-daemon \
+          -Pandroid.injected.signing.store.file=/tmp/kasa-release.keystore \
+          -Pandroid.injected.signing.store.password="$RELEASE_KEYSTORE_PASSWORD" \
+          -Pandroid.injected.signing.key.alias="$RELEASE_KEY_ALIAS" \
+          -Pandroid.injected.signing.key.password="$RELEASE_KEY_PASSWORD"
+
+    - name: Upload Release Artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: KASA-NOVA-Release-Artifacts
+        path: |
+          app/build/outputs/bundle/release/app-release.aab
+          app/build/outputs/apk/release/app-release.apk
+        if-no-files-found: error
+        retention-days: 30

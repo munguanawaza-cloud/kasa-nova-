@@ -9,7 +9,10 @@ import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.runBlocking
+import java.util.UUID
+
+private fun opsRemoteId(prefix: String): String =
+    "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
 data class WorkShiftRecord(
     val id: String,
@@ -74,9 +77,9 @@ class OperationalMetricsStore(context: Context) {
         }
     }
 
-    fun getActiveShift(dateKey: String = TimeUtils.todayKey()): WorkShiftRecord? = runBlocking {
+    suspend fun getActiveShift(dateKey: String = TimeUtils.todayKey()): WorkShiftRecord? {
         val list = shiftDao.getByDate(dateKey)
-        list.firstOrNull { it.checkOutMillis == null }?.let { e ->
+        return list.firstOrNull { it.checkOutMillis == null }?.let { e ->
             WorkShiftRecord(
                 id = e.id.toString(),
                 dateKey = e.dateKey,
@@ -93,19 +96,20 @@ class OperationalMetricsStore(context: Context) {
         role: String = "collector",
         nowMillis: Long = TimeUtils.nowMillis()
     ): WorkShiftRecord {
-        val today = TimeUtils.todayKey()
-        getActiveShift(today)?.let { return it }
+        val dayKey = TimeUtils.todayKey(nowMillis)
+        getActiveShift(dayKey)?.let { return it }
         val entity = WorkShiftEntity(
-            dateKey = today,
+            dateKey = dayKey,
             userName = userName.ifBlank { "Agent Kolwezi" },
             role = role,
             checkInMillis = nowMillis,
-            checkOutMillis = null
+            checkOutMillis = null,
+            remoteId = opsRemoteId("shift")
         )
         val id = shiftDao.insert(entity)
         return WorkShiftRecord(
             id = id.toString(),
-            dateKey = today,
+            dateKey = dayKey,
             userName = entity.userName,
             role = role,
             checkInMillis = nowMillis,
@@ -114,10 +118,13 @@ class OperationalMetricsStore(context: Context) {
     }
 
     suspend fun checkOut(nowMillis: Long = TimeUtils.nowMillis()): WorkShiftRecord? {
-        val today = TimeUtils.todayKey()
-        val list = shiftDao.getByDate(today)
+        val dayKey = TimeUtils.todayKey(nowMillis)
+        val list = shiftDao.getByDate(dayKey)
         val active = list.firstOrNull { it.checkOutMillis == null } ?: return null
-        val closed = active.copy(checkOutMillis = nowMillis.coerceAtLeast(active.checkInMillis))
+        val closed = active.copy(
+            checkOutMillis = nowMillis.coerceAtLeast(active.checkInMillis),
+            isSynced = false
+        )
         shiftDao.update(closed)
         return WorkShiftRecord(
             id = closed.id.toString(),
@@ -129,16 +136,16 @@ class OperationalMetricsStore(context: Context) {
         )
     }
 
-    fun computeWorkedHoursForDay(
+    suspend fun computeWorkedHoursForDay(
         dateKey: String = TimeUtils.todayKey(),
         nowMillis: Long = TimeUtils.nowMillis()
-    ): Double = runBlocking {
+    ): Double {
         val dayShifts = shiftDao.getByDate(dateKey)
         val totalMillis = dayShifts.sumOf { shift ->
             val end = shift.checkOutMillis ?: nowMillis
             (end - shift.checkInMillis).coerceAtLeast(0L)
         }
-        totalMillis.toDouble() / 3_600_000.0
+        return totalMillis.toDouble() / 3_600_000.0
     }
 
     suspend fun saveReconciliation(
@@ -157,7 +164,7 @@ class OperationalMetricsStore(context: Context) {
             actualCdf = actualCdf
         )
         val entity = CashReconciliationEntity(
-            dateKey = TimeUtils.todayKey(),
+            dateKey = TimeUtils.todayKey(nowMillis),
             userName = userName.ifBlank { "Caissier" },
             expectedUsd = expectedUsd,
             actualUsd = actualUsd,
@@ -167,7 +174,8 @@ class OperationalMetricsStore(context: Context) {
             differenceCdf = evaluation.differenceCdf,
             status = evaluation.status.name,
             note = note.trim(),
-            createdAt = nowMillis
+            createdAt = nowMillis,
+            remoteId = opsRemoteId("recon")
         )
         val id = reconciliationDao.insert(entity)
         return CashReconciliationRecord(
