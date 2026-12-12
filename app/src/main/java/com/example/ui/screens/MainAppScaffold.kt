@@ -656,7 +656,9 @@ fun MainAppScaffold(
                                     onStartTrackedSession = kasaViewModel::startTrackedWorkSession,
                                     onStopTrackedSession = kasaViewModel::stopTrackedWorkSession,
                                     onCheckInVisit = kasaViewModel::checkInCustomerVisit,
-                                    onCheckOutVisit = kasaViewModel::checkOutCustomerVisit
+                                    onCheckOutVisit = kasaViewModel::checkOutCustomerVisit,
+                                    onNavigateNewSale = { navController.navigate(KasaRoutes.ROUTE_NEW_SALE) },
+                                    onNavigateCollections = { navController.navigate(KasaRoutes.ROUTE_COLLECTIONS) }
                                 )
                             }
                         }

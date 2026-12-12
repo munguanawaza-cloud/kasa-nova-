@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.FleetTripStatus
 import com.example.data.local.FleetVehicleStatus
@@ -95,7 +96,9 @@ fun FleetTrackingScreen(
     onStartTrackedSession: (vehicleId: Long?, consentMillis: Long, lat: Double?, lng: Double?) -> Unit,
     onStopTrackedSession: () -> Unit,
     onCheckInVisit: (customer: CustomerEntity, lat: Double, lng: Double, note: String) -> Unit,
-    onCheckOutVisit: (visitId: Long, lat: Double, lng: Double, outcome: String, note: String) -> Unit
+    onCheckOutVisit: (visitId: Long, lat: Double, lng: Double, outcome: String, note: String) -> Unit,
+    onNavigateNewSale: () -> Unit = {},
+    onNavigateCollections: () -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
     val context = LocalContext.current
@@ -172,11 +175,13 @@ fun FleetTrackingScreen(
             .distinct()
             .sortedDescending()
     }
-    val dailyReport = remember(state.selectedFleetDayKey, state.fleetTrips, state.customerVisits) {
+    val dailyReport = remember(state.selectedFleetDayKey, state.fleetTrips, state.customerVisits, state.sales, state.payments) {
         FleetAnalytics.computeDailyActivityReport(
             dayKey = state.selectedFleetDayKey,
             trips = state.fleetTrips,
-            visits = state.customerVisits
+            visits = state.customerVisits,
+            sales = state.sales,
+            payments = state.payments
         )
     }
 
@@ -240,7 +245,9 @@ fun FleetTrackingScreen(
                         val todayReport = FleetAnalytics.computeDailyActivityReport(
                             dayKey = TimeUtils.todayKey(),
                             trips = state.fleetTrips,
-                            visits = state.customerVisits
+                            visits = state.customerVisits,
+                            sales = state.sales,
+                            payments = state.payments
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -591,6 +598,19 @@ fun FleetTrackingScreen(
                                 }
 
                                 if (openVisit != null) {
+                                    val openVisitLink = remember(openVisit, state.sales, state.payments) {
+                                        FleetAnalytics.linkVisitFinancials(openVisit, state.sales, state.payments)
+                                    }
+                                    val openDebtUsd = remember(openVisit, state.activeInstallments) {
+                                        state.activeInstallments
+                                            .filter { !it.isCancelled && it.currency == CurrencyCode.USD && (it.customerId == openVisit.customerId || it.customerName.equals(openVisit.customerName, ignoreCase = true)) }
+                                            .sumOf { it.remainingAmount }
+                                    }
+                                    val openDebtCdf = remember(openVisit, state.activeInstallments) {
+                                        state.activeInstallments
+                                            .filter { !it.isCancelled && it.currency == CurrencyCode.CDF && (it.customerId == openVisit.customerId || it.customerName.equals(openVisit.customerName, ignoreCase = true)) }
+                                            .sumOf { it.remainingAmount }
+                                    }
                                     Surface(
                                         color = UsdEmerald.copy(alpha = 0.12f),
                                         shape = RoundedCornerShape(10.dp),
@@ -614,6 +634,66 @@ fun FleetTrackingScreen(
                                                 },
                                                 style = MaterialTheme.typography.labelSmall
                                             )
+                                            if (openDebtUsd > 0.0 || openDebtCdf > 0.0) {
+                                                Text(
+                                                    text = if (isArabic) {
+                                                        "رصيد مستحق: ${String.format(Locale.US, "%.2f", openDebtUsd)} USD | ${openDebtCdf.toLong()} CDF"
+                                                    } else {
+                                                        "Solde dû : ${String.format(Locale.US, "%.2f", openDebtUsd)} USD | ${openDebtCdf.toLong()} CDF"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = PromiseAmber,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            if (openVisitLink.hasAnyActivity) {
+                                                Text(
+                                                    text = if (isArabic) {
+                                                        "اليوم: مبيعات ${String.format(Locale.US, "%.2f", openVisitLink.salesUsd)} USD / ${openVisitLink.salesCdf.toLong()} CDF · تحصيل ${String.format(Locale.US, "%.2f", openVisitLink.collectionsUsd)} USD / ${openVisitLink.collectionsCdf.toLong()} CDF"
+                                                    } else {
+                                                        "Aujourd'hui : Ventes ${String.format(Locale.US, "%.2f", openVisitLink.salesUsd)} USD / ${openVisitLink.salesCdf.toLong()} CDF · Recouvr. ${String.format(Locale.US, "%.2f", openVisitLink.collectionsUsd)} USD / ${openVisitLink.collectionsCdf.toLong()} CDF"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SovereignGold,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.testTag("fleet_open_visit_financials")
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = onNavigateNewSale,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("fleet_visit_quick_sale_button"),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isArabic) "تسجيل بيع" else "Nouvelle Vente",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onNavigateCollections,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("fleet_visit_quick_collection_button"),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isArabic) "تحصيل قسط" else "Encaissement",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
 
@@ -822,7 +902,9 @@ fun FleetTrackingScreen(
                                             val reportText = FleetAnalytics.formatDailyActivityReportText(
                                                 report = dailyReport,
                                                 visits = state.customerVisits,
-                                                isArabic = isArabic
+                                                isArabic = isArabic,
+                                                sales = state.sales,
+                                                payments = state.payments
                                             )
                                             val intent = Intent(Intent.ACTION_SEND).apply {
                                                 type = "text/plain"
@@ -846,6 +928,21 @@ fun FleetTrackingScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                                if (dailyReport.linkedSalesUsd > 0.0 || dailyReport.linkedSalesCdf > 0.0 ||
+                                    dailyReport.linkedCollectionsUsd > 0.0 || dailyReport.linkedCollectionsCdf > 0.0
+                                ) {
+                                    Text(
+                                        text = if (isArabic) {
+                                            "مبيعات الزيارات: ${String.format(Locale.US, "%.2f", dailyReport.linkedSalesUsd)} USD | ${dailyReport.linkedSalesCdf.toLong()} CDF · تحصيلات: ${String.format(Locale.US, "%.2f", dailyReport.linkedCollectionsUsd)} USD | ${dailyReport.linkedCollectionsCdf.toLong()} CDF"
+                                        } else {
+                                            "Ventes liées : ${String.format(Locale.US, "%.2f", dailyReport.linkedSalesUsd)} USD | ${dailyReport.linkedSalesCdf.toLong()} CDF · Encaiss. : ${String.format(Locale.US, "%.2f", dailyReport.linkedCollectionsUsd)} USD | ${dailyReport.linkedCollectionsCdf.toLong()} CDF"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = UsdEmerald,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("fleet_report_linked_financials")
+                                    )
+                                }
                                 dailyReport.agentSummaries.forEach { agent ->
                                     Text(
                                         text = "• ${agent.userName}: ${String.format(Locale.US, "%.2f", agent.distanceKm)} km · ${agent.visitCount} visites · ${agent.activeMinutes} min",
@@ -925,6 +1022,9 @@ fun FleetTrackingScreen(
                         )
                     }
                     items(dayVisits, key = { "hist_visit_${it.id}_${it.remoteId}" }) { visit ->
+                        val link = remember(visit, state.sales, state.payments) {
+                            FleetAnalytics.linkVisitFinancials(visit, state.sales, state.payments)
+                        }
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             modifier = Modifier.fillMaxWidth()
@@ -941,6 +1041,19 @@ fun FleetTrackingScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (link.hasAnyActivity) {
+                                    Text(
+                                        text = if (isArabic) {
+                                            "مرتبطة بـ: مبيعات (${link.salesCount}) ${String.format(Locale.US, "%.2f", link.salesUsd)} USD / ${link.salesCdf.toLong()} CDF · تحصيل (${link.collectionsCount}) ${String.format(Locale.US, "%.2f", link.collectionsUsd)} USD / ${link.collectionsCdf.toLong()} CDF"
+                                        } else {
+                                            "Lié à : Ventes (${link.salesCount}) ${String.format(Locale.US, "%.2f", link.salesUsd)} USD / ${link.salesCdf.toLong()} CDF · Recouvr. (${link.collectionsCount}) ${String.format(Locale.US, "%.2f", link.collectionsUsd)} USD / ${link.collectionsCdf.toLong()} CDF"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = UsdEmerald,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("fleet_visit_linked_badge_${visit.id}")
+                                    )
+                                }
                                 if (visit.note.isNotBlank()) {
                                     Text(visit.note, style = MaterialTheme.typography.bodySmall)
                                 }

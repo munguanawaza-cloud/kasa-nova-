@@ -1,9 +1,12 @@
 package com.example.location
 
+import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerVisitEntity
 import com.example.data.local.FleetTripEntity
 import com.example.data.local.FleetTripStatus
 import com.example.data.local.GpsRoutePointEntity
+import com.example.data.local.PaymentEntity
+import com.example.data.local.SaleEntity
 import com.example.utils.TimeUtils
 import java.util.Locale
 
@@ -16,6 +19,19 @@ data class AgentFleetDaySummary(
     val activeMinutes: Long
 )
 
+data class VisitFinancialLink(
+    val visitId: Long,
+    val salesCount: Int,
+    val salesUsd: Double,
+    val salesCdf: Double,
+    val collectionsCount: Int,
+    val collectionsUsd: Double,
+    val collectionsCdf: Double
+) {
+    val hasAnyActivity: Boolean
+        get() = salesCount > 0 || collectionsCount > 0
+}
+
 data class DailyFleetReport(
     val dayKey: String,
     val tripCount: Int,
@@ -24,7 +40,11 @@ data class DailyFleetReport(
     val totalActiveMinutes: Long,
     val visitCount: Int,
     val completedVisitCount: Int,
-    val agentSummaries: List<AgentFleetDaySummary>
+    val agentSummaries: List<AgentFleetDaySummary>,
+    val linkedSalesUsd: Double = 0.0,
+    val linkedSalesCdf: Double = 0.0,
+    val linkedCollectionsUsd: Double = 0.0,
+    val linkedCollectionsCdf: Double = 0.0
 )
 
 object FleetAnalytics {
@@ -75,10 +95,42 @@ object FleetAnalytics {
         return total
     }
 
+    fun linkVisitFinancials(
+        visit: CustomerVisitEntity,
+        sales: List<SaleEntity>,
+        payments: List<PaymentEntity>
+    ): VisitFinancialLink {
+        val customerSalesAll = sales.filter { s ->
+            !s.isCancelled && (
+                (visit.customerId > 0L && s.customerId == visit.customerId) ||
+                    s.customerName.equals(visit.customerName, ignoreCase = true)
+                )
+        }
+        val customerSaleIds = customerSalesAll.map { it.id }.toSet()
+        val daySales = customerSalesAll.filter { it.dayKey == visit.dayKey }
+        val dayPayments = payments.filter { p ->
+            p.dayKey == visit.dayKey && (
+                (p.saleId > 0L && p.saleId in customerSaleIds) ||
+                    p.customerName.equals(visit.customerName, ignoreCase = true)
+                )
+        }
+        return VisitFinancialLink(
+            visitId = visit.id,
+            salesCount = daySales.size,
+            salesUsd = daySales.filter { it.currency == CurrencyCode.USD }.sumOf { it.totalPrice },
+            salesCdf = daySales.filter { it.currency == CurrencyCode.CDF }.sumOf { it.totalPrice },
+            collectionsCount = dayPayments.size,
+            collectionsUsd = dayPayments.filter { it.currency == CurrencyCode.USD }.sumOf { it.amount },
+            collectionsCdf = dayPayments.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
+        )
+    }
+
     fun computeDailyActivityReport(
         dayKey: String,
         trips: List<FleetTripEntity>,
         visits: List<CustomerVisitEntity>,
+        sales: List<SaleEntity> = emptyList(),
+        payments: List<PaymentEntity> = emptyList(),
         nowMillis: Long = TimeUtils.nowMillis()
     ): DailyFleetReport {
         val dayTrips = trips.filter { it.dayKey == dayKey }
@@ -112,6 +164,23 @@ object FleetAnalytics {
             )
         }.sortedByDescending { it.distanceKm }
 
+        val visitedCustomerIds = dayVisits.map { it.customerId }.filter { it > 0L }.toSet()
+        val visitedCustomerNames = dayVisits.map { it.customerName.trim().lowercase(Locale.ROOT) }.toSet()
+        val customerSales = sales.filter { s ->
+            !s.isCancelled && (
+                (s.customerId in visitedCustomerIds) ||
+                    s.customerName.trim().lowercase(Locale.ROOT) in visitedCustomerNames
+                )
+        }
+        val visitedSaleIds = customerSales.map { it.id }.toSet()
+        val dayLinkedSales = customerSales.filter { it.dayKey == dayKey }
+        val dayLinkedPayments = payments.filter { p ->
+            p.dayKey == dayKey && (
+                (p.saleId in visitedSaleIds) ||
+                    p.customerName.trim().lowercase(Locale.ROOT) in visitedCustomerNames
+                )
+        }
+
         return DailyFleetReport(
             dayKey = dayKey,
             tripCount = dayTrips.size,
@@ -120,14 +189,20 @@ object FleetAnalytics {
             totalActiveMinutes = totalActiveMinutes,
             visitCount = dayVisits.size,
             completedVisitCount = completedVisits,
-            agentSummaries = agentSummaries
+            agentSummaries = agentSummaries,
+            linkedSalesUsd = dayLinkedSales.filter { it.currency == CurrencyCode.USD }.sumOf { it.totalPrice },
+            linkedSalesCdf = dayLinkedSales.filter { it.currency == CurrencyCode.CDF }.sumOf { it.totalPrice },
+            linkedCollectionsUsd = dayLinkedPayments.filter { it.currency == CurrencyCode.USD }.sumOf { it.amount },
+            linkedCollectionsCdf = dayLinkedPayments.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
         )
     }
 
     fun formatDailyActivityReportText(
         report: DailyFleetReport,
         visits: List<CustomerVisitEntity>,
-        isArabic: Boolean
+        isArabic: Boolean,
+        sales: List<SaleEntity> = emptyList(),
+        payments: List<PaymentEntity> = emptyList()
     ): String {
         val dayVisits = visits.filter { it.dayKey == report.dayKey }
         val kmFormatted = String.format(Locale.US, "%.2f", report.totalDistanceKm)
@@ -137,6 +212,16 @@ object FleetAnalytics {
                 appendLine("الرحلات: ${report.tripCount} (نشطة: ${report.activeTripCount})")
                 appendLine("المسافة الإجمالية: $kmFormatted كم · مدة النشاط: ${report.totalActiveMinutes} دقيقة")
                 appendLine("زيارات العملاء: ${report.visitCount} (مكتملة: ${report.completedVisitCount})")
+                if (report.linkedSalesUsd > 0.0 || report.linkedSalesCdf > 0.0 ||
+                    report.linkedCollectionsUsd > 0.0 || report.linkedCollectionsCdf > 0.0
+                ) {
+                    appendLine(
+                        "مبيعات الزيارات: ${String.format(Locale.US, "%.2f", report.linkedSalesUsd)} USD | ${report.linkedSalesCdf.toLong()} CDF"
+                    )
+                    appendLine(
+                        "تحصيلات الزيارات: ${String.format(Locale.US, "%.2f", report.linkedCollectionsUsd)} USD | ${report.linkedCollectionsCdf.toLong()} CDF"
+                    )
+                }
                 if (report.agentSummaries.isNotEmpty()) {
                     appendLine("--- ملخص المندوبين ---")
                     report.agentSummaries.forEach { agent ->
@@ -147,7 +232,11 @@ object FleetAnalytics {
                     appendLine("--- تفاصيل الزيارات ---")
                     dayVisits.forEach { v ->
                         val dep = v.departureMillis?.let { TimeUtils.formatDateTime(it) } ?: "جارية"
-                        appendLine("• ${v.customerName} (${v.customerZone}) | وصول: ${TimeUtils.formatDateTime(v.arrivalMillis)} | مغادرة: $dep | النتيجة: ${v.outcome}")
+                        val link = linkVisitFinancials(v, sales, payments)
+                        val linkNote = if (link.hasAnyActivity) {
+                            " | مبيعات: ${String.format(Locale.US, "%.2f", link.salesUsd)} USD / ${link.salesCdf.toLong()} CDF · تحصيل: ${String.format(Locale.US, "%.2f", link.collectionsUsd)} USD / ${link.collectionsCdf.toLong()} CDF"
+                        } else ""
+                        appendLine("• ${v.customerName} (${v.customerZone}) | وصول: ${TimeUtils.formatDateTime(v.arrivalMillis)} | مغادرة: $dep | النتيجة: ${v.outcome}$linkNote")
                     }
                 }
             } else {
@@ -155,6 +244,16 @@ object FleetAnalytics {
                 appendLine("Trajets : ${report.tripCount} (Actifs : ${report.activeTripCount})")
                 appendLine("Distance totale : $kmFormatted km · Durée active : ${report.totalActiveMinutes} min")
                 appendLine("Visites clients : ${report.visitCount} (Clôturées : ${report.completedVisitCount})")
+                if (report.linkedSalesUsd > 0.0 || report.linkedSalesCdf > 0.0 ||
+                    report.linkedCollectionsUsd > 0.0 || report.linkedCollectionsCdf > 0.0
+                ) {
+                    appendLine(
+                        "Ventes liées : ${String.format(Locale.US, "%.2f", report.linkedSalesUsd)} USD | ${report.linkedSalesCdf.toLong()} CDF"
+                    )
+                    appendLine(
+                        "Encaissements liés : ${String.format(Locale.US, "%.2f", report.linkedCollectionsUsd)} USD | ${report.linkedCollectionsCdf.toLong()} CDF"
+                    )
+                }
                 if (report.agentSummaries.isNotEmpty()) {
                     appendLine("--- Résumé par Agent ---")
                     report.agentSummaries.forEach { agent ->
@@ -165,7 +264,11 @@ object FleetAnalytics {
                     appendLine("--- Visites Clients ---")
                     dayVisits.forEach { v ->
                         val dep = v.departureMillis?.let { TimeUtils.formatDateTime(it) } ?: "En cours"
-                        appendLine("• ${v.customerName} (${v.customerZone}) | Arrivée: ${TimeUtils.formatDateTime(v.arrivalMillis)} | Départ: $dep | Issue: ${v.outcome}")
+                        val link = linkVisitFinancials(v, sales, payments)
+                        val linkNote = if (link.hasAnyActivity) {
+                            " | Ventes: ${String.format(Locale.US, "%.2f", link.salesUsd)} USD / ${link.salesCdf.toLong()} CDF · Encaissements: ${String.format(Locale.US, "%.2f", link.collectionsUsd)} USD / ${link.collectionsCdf.toLong()} CDF"
+                        } else ""
+                        appendLine("• ${v.customerName} (${v.customerZone}) | Arrivée: ${TimeUtils.formatDateTime(v.arrivalMillis)} | Départ: $dep | Issue: ${v.outcome}$linkNote")
                     }
                 }
             }

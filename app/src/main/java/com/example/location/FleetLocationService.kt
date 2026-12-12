@@ -13,6 +13,7 @@ import android.location.Location
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
@@ -37,6 +38,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.UUID
 
@@ -48,6 +51,8 @@ class FleetLocationService : Service() {
     private var activeTripId: Long = 0L
     private var locationCallback: LocationCallback? = null
     private var pointsRecordedInService: Int = 0
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val locationMutex = Mutex()
 
     override fun onCreate() {
         super.onCreate()
@@ -99,7 +104,30 @@ class FleetLocationService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun acquireTrackingWakeLock() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire(MAX_WAKELOCK_MS)
+            }
+        }
+    }
+
+    private fun releaseTrackingWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+    }
+
     private fun startForegroundWithNotification(distanceKm: Double, pointCount: Int) {
+        acquireTrackingWakeLock()
         val notification = buildTrackingNotification(distanceKm, pointCount)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -143,30 +171,31 @@ class FleetLocationService : Service() {
     }
 
     private suspend fun handleLocationSample(location: Location) {
-        val trip = localDb.fleetTripDao().getById(activeTripId)
-            ?: localDb.fleetTripDao().getActiveTrip()
-        if (trip == null ||
-            trip.status != FleetTripStatus.ACTIVE ||
-            trip.consentAcceptedAtMillis <= 0L
-        ) {
-            stopTrackingForegroundOnly()
-            return
-        }
+        locationMutex.withLock {
+            val trip = localDb.fleetTripDao().getById(activeTripId)
+                ?: localDb.fleetTripDao().getActiveTrip()
+            if (trip == null ||
+                trip.status != FleetTripStatus.ACTIVE ||
+                trip.consentAcceptedAtMillis <= 0L
+            ) {
+                stopTrackingForegroundOnly()
+                return@withLock
+            }
 
-        val previousPoint = localDb.gpsRoutePointDao().getLastPointForTrip(trip.id)
-        val accuracy = if (location.hasAccuracy()) location.accuracy else 15f
-        val now = location.time.takeIf { it > 0L } ?: TimeUtils.nowMillis()
+            val previousPoint = localDb.gpsRoutePointDao().getLastPointForTrip(trip.id)
+            val accuracy = if (location.hasAccuracy()) location.accuracy else 15f
+            val now = location.time.takeIf { it > 0L } ?: TimeUtils.nowMillis()
 
-        if (!FleetAnalytics.shouldAcceptGpsPoint(
-                previous = previousPoint,
-                lat = location.latitude,
-                lng = location.longitude,
-                accuracyMeters = accuracy,
-                timestampMillis = now
-            )
-        ) {
-            return
-        }
+            if (!FleetAnalytics.shouldAcceptGpsPoint(
+                    previous = previousPoint,
+                    lat = location.latitude,
+                    lng = location.longitude,
+                    accuracyMeters = accuracy,
+                    timestampMillis = now
+                )
+            ) {
+                return@withLock
+            }
 
         val speedMps = if (location.hasSpeed()) location.speed.coerceAtLeast(0f) else 0f
         val bearing = if (location.hasBearing()) location.bearing else 0f
@@ -198,8 +227,9 @@ class FleetLocationService : Service() {
         if (updatedTrip != null) {
             updateNotification(updatedTrip.totalDistanceKm, updatedTrip.routePointCount)
         }
-        if (pointsRecordedInService % 5 == 0) {
-            KasaSyncScheduler.enqueueImmediateSync(applicationContext)
+            if (pointsRecordedInService % 5 == 0) {
+                KasaSyncScheduler.enqueueImmediateSync(applicationContext)
+            }
         }
     }
 
@@ -243,6 +273,7 @@ class FleetLocationService : Service() {
             runCatching { fusedClient.removeLocationUpdates(cb) }
         }
         locationCallback = null
+        releaseTrackingWakeLock()
         _isTrackingRunning.value = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -310,6 +341,7 @@ class FleetLocationService : Service() {
             runCatching { fusedClient.removeLocationUpdates(cb) }
         }
         locationCallback = null
+        releaseTrackingWakeLock()
         _isTrackingRunning.value = false
         serviceScope.cancel()
         super.onDestroy()
@@ -326,6 +358,8 @@ class FleetLocationService : Service() {
         private const val UPDATE_INTERVAL_MS = 10_000L
         private const val FASTEST_INTERVAL_MS = 5_000L
         private const val MIN_DISTANCE_METERS = 15f
+        private const val WAKE_LOCK_TAG = "kasanova:fleet_gps_wakelock"
+        private const val MAX_WAKELOCK_MS = 8 * 60 * 60 * 1000L
 
         private val _isTrackingRunning = MutableStateFlow(false)
         val isTrackingRunning: StateFlow<Boolean> = _isTrackingRunning.asStateFlow()

@@ -648,32 +648,36 @@ class KasaOfflineRepository(
     suspend fun ensureDefaultFleetVehicles() {
         if (localDb.vehicleDao().getAllNow().isNotEmpty()) return
         val now = TimeUtils.nowMillis()
-        localDb.vehicleDao().insert(
-            FleetVehicleEntity(
-                remoteId = newOutboxRemoteId("veh"),
-                name = "Moto Livraison Kolwezi #1",
-                plateNumber = "LUALABA-01",
-                status = FleetVehicleStatus.IDLE,
-                lastLat = TimeUtils.GOLF_ISTM_LAT,
-                lastLng = TimeUtils.GOLF_ISTM_LNG,
-                lastUpdatedMillis = now,
-                isSynced = false,
-                updatedAt = now
+        if (localDb.vehicleDao().findByRemoteId("veh_default_kolwezi_1") == null) {
+            localDb.vehicleDao().insert(
+                FleetVehicleEntity(
+                    remoteId = "veh_default_kolwezi_1",
+                    name = "Moto Livraison Kolwezi #1",
+                    plateNumber = "LUALABA-01",
+                    status = FleetVehicleStatus.IDLE,
+                    lastLat = TimeUtils.GOLF_ISTM_LAT,
+                    lastLng = TimeUtils.GOLF_ISTM_LNG,
+                    lastUpdatedMillis = now,
+                    isSynced = false,
+                    updatedAt = now
+                )
             )
-        )
-        localDb.vehicleDao().insert(
-            FleetVehicleEntity(
-                remoteId = newOutboxRemoteId("veh"),
-                name = "Camionnette KASA #2",
-                plateNumber = "LUALABA-02",
-                status = FleetVehicleStatus.IDLE,
-                lastLat = -10.7215,
-                lastLng = 25.4790,
-                lastUpdatedMillis = now,
-                isSynced = false,
-                updatedAt = now
+        }
+        if (localDb.vehicleDao().findByRemoteId("veh_default_kolwezi_2") == null) {
+            localDb.vehicleDao().insert(
+                FleetVehicleEntity(
+                    remoteId = "veh_default_kolwezi_2",
+                    name = "Camionnette KASA #2",
+                    plateNumber = "LUALABA-02",
+                    status = FleetVehicleStatus.IDLE,
+                    lastLat = -10.7215,
+                    lastLng = 25.4790,
+                    lastUpdatedMillis = now,
+                    isSynced = false,
+                    updatedAt = now
+                )
             )
-        )
+        }
     }
 
     suspend fun saveVehicle(
@@ -842,6 +846,10 @@ class KasaOfflineRepository(
         return try {
             require(com.example.location.FleetAnalytics.isValidCoordinate(lat, lng)) {
                 "Coordonnées GPS invalides"
+            }
+            val activeVisit = localDb.customerVisitDao().getActiveVisit()
+            if (activeVisit != null && activeVisit.customerId == customer.id) {
+                return Result.success(activeVisit)
             }
             val now = TimeUtils.nowMillis()
             val activeTrip = localDb.fleetTripDao().getActiveTrip()

@@ -14,18 +14,27 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.work.NetworkType
+import com.example.auth.UserClaims
 import com.example.data.KasaOfflineRepository
+import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.CustomerVisitEntity
+import com.example.data.local.FleetTripEntity
 import com.example.data.local.FleetTripStatus
 import com.example.data.local.FleetVehicleEntity
 import com.example.data.local.FleetVehicleStatus
 import com.example.data.local.GpsRoutePointEntity
 import com.example.data.local.KasaDatabase
+import com.example.data.local.PaymentEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.SaleType
 import com.example.data.local.VisitOutcome
 import com.example.data.sync.FirebaseSyncManager
+import com.example.data.sync.KasaSyncScheduler
 import com.example.location.FleetAnalytics
+import com.example.location.FleetTrackingController
 import com.example.ui.FrenchStrings
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
@@ -373,5 +382,230 @@ class KasaFleetTrackingTest {
         composeRule.onNodeWithTag("fleet_day_dropdown").assertExists()
         composeRule.onNodeWithTag("fleet_daily_report_card").assertExists()
         composeRule.onNodeWithTag("fleet_share_report_button").assertExists()
+    }
+
+    @Test
+    fun deduplication_preventsDuplicateDefaultVehiclesTripsPointsAndOpenVisits() = runTest {
+        // Default vehicles deterministic IDs & no duplicates across repeated calls
+        repository.ensureDefaultFleetVehicles()
+        repository.ensureDefaultFleetVehicles()
+        val vehicles = db.vehicleDao().getAllNow()
+        assertEquals(2, vehicles.size)
+        assertEquals(listOf("veh_default_kolwezi_1", "veh_default_kolwezi_2"), vehicles.map { it.remoteId })
+
+        val consentTs = TimeUtils.nowMillis()
+        val firstTrip = repository.startConsentedTrip(
+            userId = "agent_1",
+            userName = "Moussa",
+            vehicleId = vehicles.first().id,
+            consentAcceptedAtMillis = consentTs,
+            initialLat = -10.7167,
+            initialLng = 25.4667
+        ).getOrThrow()
+
+        // Starting another trip while active returns the same active trip instead of creating a duplicate
+        val secondAttempt = repository.startConsentedTrip(
+            userId = "agent_1",
+            userName = "Moussa",
+            vehicleId = vehicles.last().id,
+            consentAcceptedAtMillis = consentTs + 5_000L,
+            initialLat = -10.7180,
+            initialLng = 25.4680
+        ).getOrThrow()
+        assertEquals(firstTrip.id, secondAttempt.id)
+        assertEquals(1, db.fleetTripDao().getAllNow().size)
+
+        // Duplicate remoteId GPS route point must not inflate point count or distance
+        val dupPoint = GpsRoutePointEntity(
+            remoteId = "pt_dedup_1",
+            tripId = firstTrip.id,
+            tripRemoteId = firstTrip.remoteId,
+            userId = "agent_1",
+            lat = -10.7250,
+            lng = 25.4750,
+            accuracyMeters = 10f,
+            recordedAtMillis = consentTs + 60_000L,
+            dayKey = firstTrip.dayKey,
+            isSynced = false
+        )
+        val p1 = db.gpsRoutePointDao().insertRoutePointAndUpdateTrip(dupPoint, 20.0, db.fleetTripDao(), db.vehicleDao())
+        val p2 = db.gpsRoutePointDao().insertRoutePointAndUpdateTrip(dupPoint, 20.0, db.fleetTripDao(), db.vehicleDao())
+        assertEquals(p1, p2)
+        val afterTrip = db.fleetTripDao().getById(firstTrip.id)!!
+        assertEquals(2, afterTrip.routePointCount)
+
+        // Duplicate check-in for same customer returns open visit rather than creating two open visits
+        val custId = repository.saveCustomer(
+            CustomerEntity(
+                name = "Boutique Manika",
+                phone = "+243990111222",
+                address = "Manika, Kolwezi",
+                zone = "Manika",
+                gpsLat = -10.7235,
+                gpsLng = 25.4920,
+                source = CustomerSource.WHATSAPP
+            )
+        )
+        val customer = repository.getCustomerById(custId)!!
+        val v1 = repository.checkInCustomerVisit(customer, "agent_1", "Moussa", -10.7235, 25.4920).getOrThrow()
+        val v2 = repository.checkInCustomerVisit(customer, "agent_1", "Moussa", -10.7235, 25.4920).getOrThrow()
+        assertEquals(v1.id, v2.id)
+    }
+
+    @Test
+    fun syncScheduler_requiresConnectedNetwork_and_mapsKeyCheckNeverExposesPlaceholder() {
+        val oneTime = KasaSyncScheduler.buildOneTimeRequest()
+        val periodic = KasaSyncScheduler.buildPeriodicRequest()
+        assertEquals(NetworkType.CONNECTED, oneTime.workSpec.constraints.requiredNetworkType)
+        assertEquals(NetworkType.CONNECTED, periodic.workSpec.constraints.requiredNetworkType)
+        assertFalse(FleetTrackingController.hasGoogleMapsApiKey())
+    }
+
+    @Test
+    fun visitFinancialLinkage_joinsSameDaySalesAndCollections_withStrictCurrencySeparation() {
+        val today = TimeUtils.todayKey()
+        val visit = CustomerVisitEntity(
+            id = 1L,
+            remoteId = "visit_fin_1",
+            customerId = 10L,
+            customerName = "Dépôt Mwamba",
+            customerZone = "Manika",
+            checkInLat = -10.7235,
+            checkInLng = 25.4920,
+            arrivalMillis = TimeUtils.nowMillis() - 600_000L,
+            departureMillis = TimeUtils.nowMillis(),
+            outcome = VisitOutcome.SALE,
+            dayKey = today
+        )
+        val sales = listOf(
+            SaleEntity(
+                id = 101L,
+                customerId = 10L,
+                productId = 1L,
+                customerName = "Dépôt Mwamba",
+                productName = "Mixeur Pro",
+                customerSource = CustomerSource.WHATSAPP,
+                type = SaleType.INSTALLMENT,
+                quantity = 1,
+                totalPrice = 120.0,
+                profitAmount = 40.0,
+                currency = CurrencyCode.USD,
+                paidAmount = 40.0,
+                remainingAmount = 80.0,
+                dueDate = TimeUtils.nowMillis() + 86_400_000L,
+                createdAt = TimeUtils.nowMillis(),
+                dayKey = today
+            ),
+            SaleEntity(
+                id = 102L,
+                customerId = 10L,
+                productId = 2L,
+                customerName = "Dépôt Mwamba",
+                productName = "Fer Vapeur",
+                customerSource = CustomerSource.WHATSAPP,
+                type = SaleType.CASH,
+                quantity = 1,
+                totalPrice = 95_000.0,
+                profitAmount = 30_000.0,
+                currency = CurrencyCode.CDF,
+                paidAmount = 95_000.0,
+                remainingAmount = 0.0,
+                dueDate = 0L,
+                createdAt = TimeUtils.nowMillis(),
+                dayKey = today
+            )
+        )
+        val payments = listOf(
+            PaymentEntity(
+                id = 201L,
+                saleId = 101L,
+                customerName = "Dépôt Mwamba",
+                amount = 40.0,
+                currency = CurrencyCode.USD,
+                paymentDate = TimeUtils.nowMillis(),
+                dayKey = today
+            )
+        )
+        val linked = FleetAnalytics.linkVisitFinancials(visit, sales, payments)
+        assertEquals(2, linked.salesCount)
+        assertEquals(120.0, linked.salesUsd, 0.01)
+        assertEquals(95_000.0, linked.salesCdf, 0.01)
+        assertEquals(1, linked.collectionsCount)
+        assertEquals(40.0, linked.collectionsUsd, 0.01)
+        assertEquals(0.0, linked.collectionsCdf, 0.01)
+
+        val report = FleetAnalytics.computeDailyActivityReport(
+            dayKey = today,
+            trips = emptyList(),
+            visits = listOf(visit),
+            sales = sales,
+            payments = payments
+        )
+        assertEquals(120.0, report.linkedSalesUsd, 0.01)
+        assertEquals(95_000.0, report.linkedSalesCdf, 0.01)
+        assertEquals(40.0, report.linkedCollectionsUsd, 0.01)
+        val reportText = FleetAnalytics.formatDailyActivityReportText(report, listOf(visit), false, sales, payments)
+        assertTrue(reportText.contains("120.00 USD"))
+        assertTrue(reportText.contains("95000 CDF"))
+        assertTrue(reportText.contains("40.00 USD"))
+    }
+
+    @Test
+    fun rolePermissionsAndEmployeeStopControl_enforcedInFleetScreen() {
+        var stopCalled = false
+        val activeTrip = FleetTripEntity(
+            id = 5L,
+            remoteId = "trip_5",
+            userId = "agent_uid",
+            userName = "Moussa",
+            vehicleId = 1L,
+            vehicleName = "Moto #1",
+            dayKey = TimeUtils.todayKey(),
+            startMillis = TimeUtils.nowMillis() - 120_000L,
+            status = FleetTripStatus.ACTIVE,
+            consentAcceptedAtMillis = TimeUtils.nowMillis() - 120_000L
+        )
+        val openVisit = CustomerVisitEntity(
+            id = 9L,
+            remoteId = "visit_9",
+            customerId = 10L,
+            customerName = "Dépôt Mwamba",
+            customerZone = "Manika",
+            checkInLat = -10.7235,
+            checkInLng = 25.4920,
+            arrivalMillis = TimeUtils.nowMillis() - 60_000L,
+            dayKey = TimeUtils.todayKey()
+        )
+        val agentState = KasaUiState(
+            isCloudSignedIn = true,
+            userClaims = UserClaims(email = "moussa@kasa.cd", role = "agent", shopId = "kasa_main"),
+            fleetTrips = listOf(activeTrip),
+            customerVisits = listOf(openVisit)
+        )
+        assertTrue(agentState.isOwnerActionRestricted)
+
+        composeRule.setContent {
+            KasaNovaTheme(darkTheme = true) {
+                CompositionLocalProvider(LocalKasaStrings provides FrenchStrings) {
+                    FleetTrackingScreen(
+                        state = agentState,
+                        onSelectFleetDay = {},
+                        onSaveVehicle = { _, _ -> },
+                        onStartTrackedSession = { _, _, _, _ -> },
+                        onStopTrackedSession = { stopCalled = true },
+                        onCheckInVisit = { _, _, _, _ -> },
+                        onCheckOutVisit = { _, _, _, _, _ -> }
+                    )
+                }
+            }
+        }
+        // Agent cannot add vehicles
+        composeRule.onNodeWithTag("fleet_add_vehicle_button").assertDoesNotExist()
+        // Employee can stop tracking immediately & see visit quick sales/collection actions
+        composeRule.onNodeWithTag("fleet_tab_session").performClick()
+        composeRule.onNodeWithTag("fleet_toggle_tracking_button").performClick()
+        assertTrue(stopCalled)
+        composeRule.onNodeWithTag("fleet_visit_quick_sale_button").assertExists()
+        composeRule.onNodeWithTag("fleet_visit_quick_collection_button").assertExists()
     }
 }

@@ -105,6 +105,9 @@ interface GpsRoutePointDao {
         tripDao: FleetTripDao,
         vehicleDao: VehicleDao
     ): Long {
+        if (point.remoteId.isNotBlank()) {
+            findByRemoteId(point.remoteId)?.let { return it.id }
+        }
         val trip = tripDao.getById(point.tripId) ?: return insert(point)
         val prev = getLastPointForTrip(point.tripId)
         val segmentKm = if (prev != null) {
