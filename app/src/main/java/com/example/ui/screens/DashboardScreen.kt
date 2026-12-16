@@ -17,15 +17,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CurrencyExchange
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -42,6 +45,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -94,6 +98,7 @@ fun DashboardScreen(
     kasaState: KasaUiState? = null,
     onRecordExchange: (fromCurrency: String, fromAmount: Double, rate: Double, note: String) -> Unit = { _, _, _, _ -> },
     onShowMessage: (String) -> Unit = {},
+    onNavigateScanReport: () -> Unit = {},
     dashboardViewModel: DashboardViewModel = viewModel()
 ) {
     val strings = LocalKasaStrings.current
@@ -111,6 +116,7 @@ fun DashboardScreen(
     var showCsvExportDialog by remember { mutableStateOf(false) }
     var showFxDialog by remember { mutableStateOf(false) }
     var showReportsDialog by remember { mutableStateOf(false) }
+    var showSmartScanDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -138,7 +144,33 @@ fun DashboardScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Top Section: Prominent Cash on Hand Card (USD & CDF strictly separated)
+            // Smart Scan Prominent Green Button
+            item {
+                Button(
+                    onClick = { showSmartScanDialog = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = UsdEmerald,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("smart_scan_dashboard_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DocumentScanner,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "📸 SMART SCAN · مسح ذكي بالكاميرا",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             item {
                 Card(
                     modifier = Modifier
@@ -503,6 +535,65 @@ fun DashboardScreen(
             isArabic = isArabic,
             onDismiss = { showReportsDialog = false },
             onMessage = onShowMessage
+        )
+    }
+
+    if (showSmartScanDialog) {
+        AlertDialog(
+            onDismissRequest = { showSmartScanDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, tint = UsdEmerald)
+                    Text(
+                        text = "📸 KASA NOVA — Smart Camera & AI Scanner",
+                        color = UsdEmerald,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "اختر نوع المسح أو المستند للتحليل الفوري عبر Gemini 3.8 Flash و OCR:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val scanModes = listOf(
+                        "🔍 Auto Detect (كشف تلقائي للمستند)",
+                        "👤 Scan Customer (مسح بيانات العميل)",
+                        "📦 Scan Product (مسح المنتج والصنف)",
+                        "📄 Scan Invoice (مسح الفاتورة الرسمية)",
+                        "💵 Scan Payment (مسح إيصال الدفع)",
+                        "💸 Scan Expense (مسح إيصال المصروف)",
+                        "🧾 Scan Receipt (مسح الإيصال المالي)",
+                        "📋 Scan Document (مسح مستند عام)"
+                    )
+                    scanModes.forEach { label ->
+                        OutlinedButton(
+                            onClick = {
+                                showSmartScanDialog = false
+                                onNavigateScanReport()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(label, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSmartScanDialog = false }) {
+                    Text("إغلاق")
+                }
+            }
         )
     }
 }

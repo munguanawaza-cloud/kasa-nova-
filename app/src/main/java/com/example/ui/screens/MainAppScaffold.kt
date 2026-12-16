@@ -559,7 +559,8 @@ fun MainAppScaffold(
                                     onRecordExchange = { fromCurr, amt, rate, note ->
                                         kasaViewModel.recordCurrencyExchange(fromCurr, amt, rate, note)
                                     },
-                                    onShowMessage = kasaViewModel::showBanner
+                                    onShowMessage = kasaViewModel::showBanner,
+                                    onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) }
                                 )
                             }
                             composable(KasaRoutes.ROUTE_LEAD_FINDER) {

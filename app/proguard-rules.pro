@@ -7,6 +7,11 @@
 -keep class com.google.firebase.** { *; }
 -dontwarn com.google.firebase.**
 
+# Keep Firebase App Check & Play Integrity
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.android.play.core.integrity.** { *; }
+-dontwarn com.google.android.play.core.integrity.**
+
 # Keep Compose & Coroutines
 -keepattributes InnerClasses,Signature,EnclosingMethod
 -keepclassmembers class * {

@@ -95,8 +95,10 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
-  implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  implementation(libs.firebase.appcheck)
+  debugImplementation(libs.firebase.appcheck.debug)
+  releaseImplementation(libs.firebase.appcheck.playintegrity)
+  // implementation(libs.firebase.appcheck.recaptcha) // Replaced by Play Integrity in Release builds
   implementation(libs.firebase.functions)
   implementation(libs.androidx.biometric)
   implementation(libs.sqlcipher.android)

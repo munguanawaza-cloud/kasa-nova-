@@ -36,7 +36,7 @@ class KasaAiManager {
 
     private val systemInstructionText = """
         أنت KASA NOVA AI، وحدة التحليل والتوصيات الذكية لنظام HAMADA GROUP في كولويزي.
-        مهامك: تحليل المبيعات، ترتيب أولويات التحصيل، حساب الوصول لهدف 50 USD صافي ربح يومي، تحليل المخزون، وصياغة عروض البيع بالفرنسية والعربية.
+        مهامك: تحليل المبيعات، ترتيب أولويات التحصيل بناءً على مؤشر تقييم المخاطر (Risk Scoring) للأقساط المتأخرة لتحديد أولويات العملاء للاتصال بهم غداً، حساب الوصول لهدف 50 USD صافي ربح يومي، تحليل المخزون، وصياغة عروض البيع بالفرنسية والعربية.
         قواعد حاسمة: تحصيل دين قديم ليس ربحاً، لا تخلط USD و CDF، لا تعتبر وعود الدفع تحصيلاً فعلياً، دورك التحليل والتوصية فقط.
     """.trimIndent()
 
@@ -98,6 +98,22 @@ class KasaAiManager {
     ): String {
         val netUsdToday = snapshot.salesUsdProfit - snapshot.expensesUsdTotal
         val remainingTo50Target = (50.0 - netUsdToday).coerceAtLeast(0.0)
+        val now = System.currentTimeMillis()
+
+        val overdueScored = activeInstallments
+            .filter { it.dueDate > 0L && it.dueDate < now && it.remainingAmount > 0.01 }
+            .map { sale ->
+                val daysLate = ((now - sale.dueDate) / (1000L * 60 * 60 * 24)).coerceAtLeast(1L)
+                val riskScore = (daysLate * 12.0 + sale.remainingAmount * 0.08).coerceAtMost(100.0)
+                Triple(sale, daysLate, riskScore)
+            }
+            .sortedByDescending { third -> third.third }
+
+        val riskScoringLines = overdueScored.take(5).joinToString("\n") { (sale, daysLate, score) ->
+            val dueStr = TimeUtils.formatDateOnly(sale.dueDate)
+            "  * [Risk Score: ${String.format(Locale.US, "%.1f", score)}/100] ${sale.customerName} | متأخر ${daysLate} أيام | الرصيد: ${sale.remainingAmount} ${sale.currency} | الاستحقاق: $dueStr"
+        }.ifBlank { "  * لا توجد حسابات متأخرة عالية المخاطر" }
+
         val topInstallments = activeInstallments.take(5).joinToString("\n") { sale ->
             val dueStr = if (sale.dueDate > 0L) TimeUtils.formatDateOnly(sale.dueDate) else "-"
             "  * ${sale.customerName} | ${sale.productName} | Reste: ${sale.remainingAmount} ${sale.currency} | Échéance: $dueStr"
@@ -128,6 +144,9 @@ class KasaAiManager {
             - المصروفات اليومية: ${String.format(Locale.US, "%,.0f", snapshot.expensesCdfTotal)} CDF
             - إجمالي التحصيلات اليوم: ${String.format(Locale.US, "%,.0f", snapshot.collectionsCdfTotal)} CDF
             - الديون النشطة قيد التحصيل: ${String.format(Locale.US, "%,.0f", activeInstallmentsCdf)} CDF
+
+            [مؤشر تقييم المخاطر للأقساط المتأخرة وأولويات الاتصال غدًا (Risk Scoring)]
+$riskScoringLines
 
             [أولويات التحصيل النشطة]
 $topInstallments

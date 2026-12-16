@@ -45,7 +45,6 @@ private class CrashFileHandler(
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        CrashReporter.init(applicationContext)
         val crashFile = File(filesDir, "crash.txt")
         val currentHandler = Thread.getDefaultUncaughtExceptionHandler()
         if (currentHandler !is CrashFileHandler) {
@@ -54,6 +53,7 @@ class MainActivity : FragmentActivity() {
 
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        CrashReporter.init(applicationContext)
         com.example.data.firebase.KasaFirebaseService.initialize(applicationContext)
         enableEdgeToEdge()
 
