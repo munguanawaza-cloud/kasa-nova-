@@ -26,6 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CurrencyCode
+import android.content.ClipData
+import android.content.ClipboardManager
+import com.example.domain.WhatsAppReminderEngine
 import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.CdfCobaltContainer
 import com.example.ui.theme.SovereignGold
@@ -42,13 +45,21 @@ fun formatCurrency(amount: Double, currency: String): String =
     if (currency == CurrencyCode.USD) "${formatUsd(amount)} USD" else formatCdf(amount)
 
 fun openWhatsAppMessage(context: Context, phoneRaw: String, message: String) {
-    val digitsOnly = phoneRaw.filter { it.isDigit() }.ifBlank { "243992120772" }
+    val digitsOnly = WhatsAppReminderEngine.normalizeCustomerWhatsAppDigits(phoneRaw)
+        .ifBlank { "243992120772" }
     val encoded = URLEncoder.encode(message, "UTF-8")
     val uri = Uri.parse("https://wa.me/$digitsOnly?text=$encoded")
     val intent = Intent(Intent.ACTION_VIEW, uri).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+}
+
+fun copyTextToClipboard(context: Context, label: String, text: String) {
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
 }
 
 fun openDialer(context: Context, phone: String) {

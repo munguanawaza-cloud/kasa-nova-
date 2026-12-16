@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
@@ -127,6 +128,8 @@ fun OwnerDashboardScreen(
     onNavigateAuth: () -> Unit = {},
     onNavigateScanReport: () -> Unit = {},
     onNavigateFleet: () -> Unit = {},
+    onNavigateReminders: () -> Unit = {},
+    onNavigateWaitingList: () -> Unit = {},
     onToggleWorkShift: () -> Unit = {},
     onRecordExchange: (String, Double, Double, String) -> Unit = { _, _, _, _ -> },
     onRefreshErrorLogs: () -> Unit = {},
@@ -833,6 +836,36 @@ fun OwnerDashboardScreen(
                         accent = if (activeTripsCount > 0) UsdEmerald else CdfCobalt,
                         tag = "tile_fleet_tracking",
                         onClick = onNavigateFleet,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                val pendingRemindersCount = state.installmentReminders.count {
+                    it.status == com.example.data.local.ReminderDispatchStatus.PENDING_MANUAL ||
+                        it.status == com.example.data.local.ReminderDispatchStatus.FAILED
+                }
+                val pendingAccessCount = state.accessRequests.count {
+                    it.status.equals(com.example.data.sync.AccessRequestStatus.PENDING, ignoreCase = true)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DashboardModuleTile(
+                        title = strings.moduleReminders,
+                        badge = pendingRemindersCount.takeIf { it > 0 }?.toString(),
+                        icon = Icons.Filled.Schedule,
+                        accent = if (pendingRemindersCount > 0) PromiseAmber else UsdEmerald,
+                        tag = "tile_reminders",
+                        onClick = onNavigateReminders,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DashboardModuleTile(
+                        title = strings.moduleWaitingList,
+                        badge = pendingAccessCount.takeIf { it > 0 }?.toString(),
+                        icon = Icons.Filled.HourglassTop,
+                        accent = if (pendingAccessCount > 0) PromiseAmber else CdfCobalt,
+                        tag = "tile_waiting_list",
+                        onClick = onNavigateWaitingList,
                         modifier = Modifier.weight(1f)
                     )
                 }

@@ -2,6 +2,7 @@ package com.example.data.local
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 object SaleType {
@@ -24,8 +25,13 @@ object CustomerSource {
 }
 
 object CustomerStatus {
+    const val NEW = "NEW"
     const val ACTIVE = "ACTIVE"
     const val POTENTIAL = "POTENTIAL"
+    const val INSTALLMENT = "INSTALLMENT"
+    const val OVERDUE = "OVERDUE"
+    const val COMPLETED = "COMPLETED"
+    const val INACTIVE = "INACTIVE"
 }
 
 object ProductCategory {
@@ -246,19 +252,105 @@ data class StockMovementEntity(
     @ColumnInfo(name = "remote_id") val remoteId: String = ""
 )
 
+object InstallmentScheduleStatus {
+    const val UPCOMING = "UPCOMING"
+    const val DUE_TODAY = "DUE_TODAY"
+    const val PARTIALLY_PAID = "PARTIALLY_PAID"
+    const val PAID = "PAID"
+    const val OVERDUE = "OVERDUE"
+    const val CANCELLED = "CANCELLED"
+}
+
 @Entity(tableName = "installment_schedules")
 data class InstallmentScheduleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "sale_id") val saleId: Long,
+    @ColumnInfo(name = "customer_id") val customerId: Long = 0L,
+    @ColumnInfo(name = "invoice_number") val invoiceNumber: String = "",
     @ColumnInfo(name = "installment_number") val installmentNumber: Int,
     @ColumnInfo(name = "due_date") val dueDate: Long,
+    @ColumnInfo(name = "original_due_date") val originalDueDate: Long = 0L,
     @ColumnInfo(name = "amount_due") val amountDue: Double,
     @ColumnInfo(name = "amount_paid") val amountPaid: Double = 0.0,
     val currency: String,
-    val status: String = "PENDING", // PENDING, PARTIAL, PAID, CANCELLED
+    val status: String = InstallmentScheduleStatus.UPCOMING, // UPCOMING, DUE_TODAY, PARTIALLY_PAID, PAID, OVERDUE, CANCELLED
     @ColumnInfo(name = "paid_at") val paidAt: Long = 0L,
+    @ColumnInfo(name = "reschedule_reason") val rescheduleReason: String = "",
+    @ColumnInfo(name = "rescheduled_by") val rescheduledBy: String = "",
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = 0L,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false,
     @ColumnInfo(name = "remote_id") val remoteId: String = ""
+)
+
+object ReminderTriggerType {
+    const val D_MINUS_3 = "D_MINUS_3"
+    const val D_MINUS_1 = "D_MINUS_1"
+    const val D_0 = "D_0"
+    const val OVERDUE_FOLLOWUP = "OVERDUE_FOLLOWUP"
+    const val PAYMENT_RECEIPT = "PAYMENT_RECEIPT"
+}
+
+object ReminderChannelMode {
+    const val WHATSAPP_CLOUD_API = "WHATSAPP_CLOUD_API"
+    const val WHATSAPP_MANUAL = "WHATSAPP_MANUAL"
+}
+
+object ReminderDispatchStatus {
+    const val PENDING_MANUAL = "PENDING_MANUAL"
+    const val SENT_API = "SENT_API"
+    const val SENT_MANUAL = "SENT_MANUAL"
+    const val FAILED = "FAILED"
+    const val CANCELLED = "CANCELLED"
+}
+
+@Entity(
+    tableName = "installment_reminders",
+    indices = [Index(value = ["dedup_key"], unique = true)]
+)
+data class InstallmentReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "remote_id") val remoteId: String = "",
+    @ColumnInfo(name = "dedup_key") val dedupKey: String,
+    @ColumnInfo(name = "sale_id") val saleId: Long,
+    @ColumnInfo(name = "invoice_number") val invoiceNumber: String,
+    @ColumnInfo(name = "schedule_id") val scheduleId: Long,
+    @ColumnInfo(name = "installment_number") val installmentNumber: Int,
+    @ColumnInfo(name = "customer_id") val customerId: Long,
+    @ColumnInfo(name = "customer_name") val customerName: String,
+    @ColumnInfo(name = "customer_phone") val customerPhone: String,
+    val currency: String,
+    @ColumnInfo(name = "installment_amount") val installmentAmount: Double,
+    @ColumnInfo(name = "remaining_balance") val remainingBalance: Double,
+    @ColumnInfo(name = "due_date") val dueDate: Long,
+    @ColumnInfo(name = "trigger_type") val triggerType: String,
+    @ColumnInfo(name = "message_fr") val messageFr: String,
+    @ColumnInfo(name = "channel_mode") val channelMode: String = ReminderChannelMode.WHATSAPP_MANUAL,
+    val status: String = ReminderDispatchStatus.PENDING_MANUAL,
+    @ColumnInfo(name = "provider_message_id") val providerMessageId: String = "",
+    @ColumnInfo(name = "failure_reason") val failureReason: String = "",
+    @ColumnInfo(name = "scheduled_day_key") val scheduledDayKey: String,
+    @ColumnInfo(name = "sent_at_millis") val sentAtMillis: Long = 0L,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
+
+@Entity(tableName = "audit_logs")
+data class AuditLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "remote_id") val remoteId: String = "",
+    @ColumnInfo(name = "actor_uid") val actorUid: String = "",
+    @ColumnInfo(name = "actor_name") val actorName: String,
+    @ColumnInfo(name = "actor_role") val actorRole: String,
+    val action: String,
+    @ColumnInfo(name = "target_table") val targetTable: String,
+    @ColumnInfo(name = "target_id") val targetId: String,
+    @ColumnInfo(name = "operation_id") val operationId: String = "",
+    @ColumnInfo(name = "previous_value") val previousValue: String = "",
+    @ColumnInfo(name = "new_value") val newValue: String = "",
+    val reason: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
 
 @Entity(tableName = "currency_exchanges")

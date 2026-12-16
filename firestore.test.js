@@ -445,3 +445,179 @@ test("GPS fleet tracking rules enforce employee consent, valid coordinates, and 
   );
 });
 
+test("installment_schedules & installment_reminders enforce linked invoice, non-deletion, and agent dueDate immutability", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, { shopId: SHOP_ID, role: "owner" }).firestore();
+  const agentDb = testEnv.authenticatedContext(AGENT_UID, { shopId: SHOP_ID, role: "agent" }).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Orphan schedule without saleId > 0 or customerId > 0 is strictly rejected
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("installment_schedules").doc("sch_orphan").set({
+      userId: AGENT_UID,
+      saleId: 0,
+      customerId: 10,
+      amountDue: 100,
+      currency: "USD",
+      dueDate: 1735689600000,
+      originalDueDate: 1735689600000,
+    })
+  );
+
+  // Valid invoice-linked schedule succeeds
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("installment_schedules").doc("sch_valid_1").set({
+      userId: AGENT_UID,
+      saleId: 42,
+      customerId: 10,
+      invoiceNumber: "#KN-42",
+      installmentNumber: 1,
+      dueDate: 1735689600000,
+      originalDueDate: 1735689600000,
+      amountDue: 100,
+      amountPaid: 0,
+      currency: "USD",
+      status: "UPCOMING",
+      paidAt: 0,
+      updatedAtMillis: 1735600000000,
+      updatedAt: now,
+    })
+  );
+
+  // Agent can update payment progress (amountPaid/status/paidAt)
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("installment_schedules").doc("sch_valid_1").update({
+      amountPaid: 50,
+      status: "PARTIALLY_PAID",
+      paidAt: 1735610000000,
+      updatedAtMillis: 1735610000000,
+      updatedAt: now,
+    })
+  );
+
+  // Agent CANNOT tamper with dueDate or originalDueDate
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("installment_schedules").doc("sch_valid_1").update({
+      dueDate: 1738368000000,
+      updatedAt: now,
+    })
+  );
+
+  // Owner CAN reschedule dueDate while preserving auditability
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("installment_schedules").doc("sch_valid_1").update({
+      dueDate: 1738368000000,
+      rescheduleReason: "Accord client",
+      updatedAt: now,
+    })
+  );
+
+  // Nobody (not even owner) can delete installment schedules from client
+  await assertFails(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("installment_schedules").doc("sch_valid_1").delete()
+  );
+
+  // Reminder create succeeds with dedupKey and saleId > 0, cannot be deleted
+  await assertSucceeds(
+    agentDb.collection("shops").doc(SHOP_ID).collection("installment_reminders").doc("rem_1").set({
+      userId: AGENT_UID,
+      dedupKey: "42:1:D_MINUS_3:2026-12-16",
+      saleId: 42,
+      invoiceNumber: "#KN-42",
+      scheduleId: 1,
+      currency: "USD",
+      status: "PENDING_MANUAL",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("installment_reminders").doc("rem_1").delete()
+  );
+});
+
+test("access_requests waiting list allows self-submission as PENDING, blocks self-approval, and isolates queue to Owner", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const pendingUid = "pending_wait_01";
+  const pendingDb = testEnv.authenticatedContext(pendingUid, { email: "nouveau@kasanova.cd" }).firestore();
+  const otherPendingDb = testEnv.authenticatedContext("pending_wait_02", {}).firestore();
+  const agentDb = testEnv.authenticatedContext(AGENT_UID, { shopId: SHOP_ID, role: "agent" }).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, { shopId: SHOP_ID, role: "owner" }).firestore();
+  const outsiderOwnerDb = testEnv.authenticatedContext(OTHER_SHOP_OWNER_UID, { shopId: OTHER_SHOP_ID, role: "owner" }).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Unauthenticated cannot read or write waiting list
+  await assertFails(
+    unauthDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).get({ source: "server" })
+  );
+
+  // Pending user CANNOT self-approve (status APPROVED or assignedRole forbidden)
+  await assertFails(
+    pendingDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).set({
+      uid: pendingUid,
+      shopId: SHOP_ID,
+      fullName: "Jean Kabongo",
+      requestedRole: "owner",
+      status: "APPROVED",
+      assignedRole: "owner",
+      updatedAt: now,
+    })
+  );
+
+  // Pending user CAN submit own PENDING request
+  await assertSucceeds(
+    pendingDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).set({
+      uid: pendingUid,
+      email: "nouveau@kasanova.cd",
+      shopId: SHOP_ID,
+      fullName: "Jean Kabongo",
+      phone: "+243990112233",
+      requestedRole: "agent",
+      note: "Secteur Dilala",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Pending user can read own request, CANNOT read another pending user's request or list queue
+  await assertSucceeds(
+    pendingDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).get({ source: "server" })
+  );
+  await assertFails(
+    otherPendingDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).get({ source: "server" })
+  );
+  await assertFails(
+    pendingDb.collection("shops").doc(SHOP_ID).collection("access_requests").get({ source: "server" })
+  );
+
+  // Agent CANNOT list or approve waiting list requests
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("access_requests").get({ source: "server" })
+  );
+  await assertFails(
+    agentDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).update({
+      status: "APPROVED",
+      assignedRole: "agent",
+    })
+  );
+
+  // Outsider shop owner CANNOT read or modify another shop's waiting list
+  await assertFails(
+    outsiderOwnerDb.collection("shops").doc(SHOP_ID).collection("access_requests").get({ source: "server" })
+  );
+
+  // Shop Owner CAN list and update waiting list requests in own shop
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("access_requests").get({ source: "server" })
+  );
+  await assertSucceeds(
+    ownerDb.collection("shops").doc(SHOP_ID).collection("access_requests").doc(pendingUid).update({
+      status: "REJECTED",
+      rejectionReason: "Numéro non vérifié",
+      resolvedBy: OWNER_UID,
+      updatedAt: now,
+    })
+  );
+});
+
+
+

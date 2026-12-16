@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.core.AppErrorLogger
 import com.example.core.CrashReporter
+import com.example.core.KasaPreferences
 import com.example.data.OperationType
 import com.example.data.firebase.KasaFirebaseService
 import com.example.data.handleFirestoreError
@@ -12,6 +13,7 @@ import com.example.data.local.CashReconciliationEntity
 import com.example.data.local.ChatEntity
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CurrencyExchangeEntity
+import com.example.data.local.CurrencyType
 import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerSource
 import com.example.data.local.CustomerStatus
@@ -23,17 +25,28 @@ import com.example.data.local.FleetTripStatus
 import com.example.data.local.FleetVehicleEntity
 import com.example.data.local.FleetVehicleStatus
 import com.example.data.local.GpsRoutePointEntity
+import com.example.data.local.InstallmentReminderEntity
+import com.example.data.local.InstallmentScheduleEntity
+import com.example.data.local.InstallmentScheduleStatus
 import com.example.data.local.KasaDatabase
+import com.example.data.local.PaymentChannel
 import com.example.data.local.PaymentEntity
 import com.example.data.local.ProductCategory
 import com.example.data.local.ProductEntity
+import com.example.data.local.ReminderChannelMode
+import com.example.data.local.ReminderDispatchStatus
+import com.example.data.local.ReminderTriggerType
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
 import com.example.data.local.StockMovementEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierDebtStatus
+import com.example.data.local.SyncStatus
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
 import com.example.data.local.VisitOutcome
 import com.example.data.local.WorkShiftEntity
+import com.example.domain.InstallmentEngine
 import com.example.utils.TimeUtils
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
@@ -114,6 +127,8 @@ data class SyncReport(
     val syncedFleetTrips: Int = 0,
     val syncedRoutePoints: Int = 0,
     val syncedCustomerVisits: Int = 0,
+    val syncedInstallmentSchedules: Int = 0,
+    val syncedInstallmentReminders: Int = 0,
     val pulledRemoteRecords: Int = 0,
     val syncedAtMillis: Long = System.currentTimeMillis()
 ) {
@@ -122,6 +137,7 @@ data class SyncReport(
             syncedChatMessages + syncedWorkShifts + syncedReconciliations +
             syncedCurrencyExchanges + syncedStockMovements + syncedSupplierDebts +
             syncedVehicles + syncedFleetTrips + syncedRoutePoints + syncedCustomerVisits +
+            syncedInstallmentSchedules + syncedInstallmentReminders +
             pulledRemoteRecords
 }
 
@@ -155,6 +171,28 @@ data class ChatMessageRecord(
     val text: String,
     val createdAtMillis: Long,
     val isPendingSync: Boolean = false
+)
+
+object AccessRequestStatus {
+    const val PENDING = "PENDING"
+    const val APPROVED = "APPROVED"
+    const val REJECTED = "REJECTED"
+}
+
+data class AccessRequestRecord(
+    val uid: String,
+    val email: String = "",
+    val shopId: String = "",
+    val fullName: String = "",
+    val phone: String = "",
+    val requestedRole: String = "agent",
+    val assignedRole: String = "",
+    val note: String = "",
+    val status: String = AccessRequestStatus.PENDING,
+    val rejectionReason: String = "",
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val resolvedAtMillis: Long = 0L
 )
 
 class FirebaseSyncManager(
@@ -1028,6 +1066,111 @@ class FirebaseSyncManager(
                     syncedVisitsCount++
                 }
 
+                var syncedSchedulesCount = 0
+                val unsyncedSchedules = localDb.installmentScheduleDao().getUnsynced()
+                for (schedule in unsyncedSchedules) {
+                    if (schedule.saleId <= 0L || schedule.customerId <= 0L || schedule.amountDue <= 0.0) continue
+                    val docId = schedule.remoteId.ifBlank { "sch_${schedule.id}" }
+                    val docRef = shopDoc.collection("installment_schedules").document(docId)
+                    currentPath = docRef.path
+                    val linkedSale = localDb.saleDao().getById(schedule.saleId)
+                    val linkedCustomer = localDb.customerDao().getById(schedule.customerId)
+                    val currency = if (schedule.currency in listOf("USD", "CDF")) schedule.currency else "USD"
+                    val existsRemote = docRef.get().await().exists()
+                    if (existsRemote) {
+                        val updatePayload = mutableMapOf<String, Any>(
+                            "amountPaid" to schedule.amountPaid,
+                            "status" to schedule.status,
+                            "paidAt" to schedule.paidAt,
+                            "updatedAtMillis" to schedule.updatedAt,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (isOwner) {
+                            updatePayload["dueDate"] = schedule.dueDate
+                            updatePayload["originalDueDate"] = if (schedule.originalDueDate > 0L) schedule.originalDueDate else schedule.dueDate
+                            updatePayload["rescheduleReason"] = schedule.rescheduleReason.take(300)
+                            updatePayload["rescheduledBy"] = schedule.rescheduledBy.take(100)
+                        }
+                        docRef.update(updatePayload).await()
+                    } else {
+                        docRef.set(
+                            mapOf(
+                                "userId" to user.uid,
+                                "localId" to schedule.id,
+                                "remoteId" to docId,
+                                "saleId" to schedule.saleId,
+                                "saleRemoteId" to (linkedSale?.remoteId ?: ""),
+                                "customerId" to schedule.customerId,
+                                "customerRemoteId" to (linkedCustomer?.remoteId ?: ""),
+                                "invoiceNumber" to schedule.invoiceNumber.ifBlank { "#KN-${schedule.saleId}" },
+                                "installmentNumber" to schedule.installmentNumber,
+                                "dueDate" to schedule.dueDate,
+                                "originalDueDate" to if (schedule.originalDueDate > 0L) schedule.originalDueDate else schedule.dueDate,
+                                "amountDue" to schedule.amountDue,
+                                "amountPaid" to schedule.amountPaid,
+                                "currency" to currency,
+                                "status" to schedule.status,
+                                "paidAt" to schedule.paidAt,
+                                "rescheduleReason" to schedule.rescheduleReason.take(300),
+                                "rescheduledBy" to schedule.rescheduledBy.take(100),
+                                "updatedAtMillis" to schedule.updatedAt,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    localDb.installmentScheduleDao().markSyncedWithRemoteId(schedule.id, docId)
+                    syncedSchedulesCount++
+                }
+
+                var syncedRemindersCount = 0
+                val unsyncedReminders = localDb.installmentReminderDao().getUnsynced()
+                for (reminder in unsyncedReminders) {
+                    if (reminder.saleId <= 0L || reminder.dedupKey.isBlank()) continue
+                    val docId = reminder.remoteId.ifBlank { "rem_${reminder.id}" }
+                    val docRef = shopDoc.collection("installment_reminders").document(docId)
+                    currentPath = docRef.path
+                    val linkedSale = localDb.saleDao().getById(reminder.saleId)
+                    val linkedSchedule = localDb.installmentScheduleDao().getById(reminder.scheduleId)
+                    val payload = mapOf(
+                        "userId" to user.uid,
+                        "localId" to reminder.id,
+                        "remoteId" to docId,
+                        "dedupKey" to reminder.dedupKey.take(200),
+                        "saleId" to reminder.saleId,
+                        "saleRemoteId" to (linkedSale?.remoteId ?: ""),
+                        "invoiceNumber" to reminder.invoiceNumber.take(40),
+                        "scheduleId" to reminder.scheduleId,
+                        "scheduleRemoteId" to (linkedSchedule?.remoteId ?: ""),
+                        "installmentNumber" to reminder.installmentNumber,
+                        "customerId" to reminder.customerId,
+                        "customerName" to reminder.customerName.take(120),
+                        "customerPhone" to reminder.customerPhone.take(40),
+                        "currency" to if (reminder.currency in listOf("USD", "CDF")) reminder.currency else "USD",
+                        "installmentAmount" to reminder.installmentAmount,
+                        "remainingBalance" to reminder.remainingBalance,
+                        "dueDate" to reminder.dueDate,
+                        "triggerType" to reminder.triggerType,
+                        "messageFr" to reminder.messageFr.take(2000),
+                        "channelMode" to reminder.channelMode,
+                        "status" to reminder.status,
+                        "providerMessageId" to reminder.providerMessageId.take(200),
+                        "failureReason" to reminder.failureReason.take(300),
+                        "scheduledDayKey" to reminder.scheduledDayKey,
+                        "sentAtMillis" to reminder.sentAtMillis,
+                        "createdAtMillis" to reminder.createdAt,
+                        "updatedAtMillis" to reminder.updatedAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docRef.get().await().exists()) {
+                        docRef.update(payload).await()
+                    } else {
+                        docRef.set(payload + ("createdAt" to FieldValue.serverTimestamp())).await()
+                    }
+                    localDb.installmentReminderDao().markSyncedWithRemoteId(reminder.id, docId)
+                    syncedRemindersCount++
+                }
+
                 val pulledCount = pullRemoteUpdates(shopDoc, user.uid, isOwner)
 
                 val report = SyncReport(
@@ -1046,6 +1189,8 @@ class FirebaseSyncManager(
                     syncedFleetTrips = syncedTripsCount,
                     syncedRoutePoints = syncedPointsCount,
                     syncedCustomerVisits = syncedVisitsCount,
+                    syncedInstallmentSchedules = syncedSchedulesCount,
+                    syncedInstallmentReminders = syncedRemindersCount,
                     pulledRemoteRecords = pulledCount,
                     syncedAtMillis = System.currentTimeMillis()
                 )
@@ -1311,19 +1456,38 @@ class FirebaseSyncManager(
                     val payTime = (doc.get("paymentDate") as? Number)?.toLong()
                         ?: (doc.get("createdAt") as? Timestamp)?.toDate()?.time
                         ?: System.currentTimeMillis()
+                    val payAmount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0
+                    val payCurr = doc.getString("currency") ?: CurrencyCode.USD
+                    val custName = doc.getString("customerName") ?: ""
                     localDb.paymentDao().insert(
                         PaymentEntity(
                             saleId = (doc.get("saleId") as? Number)?.toLong() ?: 0L,
-                            customerName = doc.getString("customerName") ?: "",
-                            amount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0,
+                            customerName = custName,
+                            amount = payAmount,
                             discountApplied = (doc.get("discountApplied") as? Number)?.toDouble() ?: 0.0,
-                            currency = doc.getString("currency") ?: CurrencyCode.USD,
+                            currency = payCurr,
                             paymentDate = payTime,
                             dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(payTime),
                             isSynced = true,
                             remoteId = doc.id
                         )
                     )
+                    if (payAmount > 0.0) {
+                        val txCurr = if (payCurr == CurrencyCode.CDF) CurrencyType.CDF else CurrencyType.USD
+                        val txChannel = if (payCurr == CurrencyCode.CDF) PaymentChannel.CASH_CDF else PaymentChannel.CASH_USD
+                        localDb.transactionDao().insertTransaction(
+                            TransactionEntity(
+                                type = TransactionType.COLLECTION,
+                                amount = payAmount,
+                                currency = txCurr,
+                                paymentChannel = txChannel,
+                                customerName = custName,
+                                description = "Encaissement restauré (${doc.id})",
+                                timestamp = payTime,
+                                syncStatus = SyncStatus.SYNCED
+                            )
+                        )
+                    }
                     pulled++
                 }
             }
@@ -1347,14 +1511,17 @@ class FirebaseSyncManager(
                 if (existing == null) {
                     val amount = (doc.get("amount") as? Number)?.toDouble() ?: continue
                     val expDate = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis()
+                    val title = doc.getString("title") ?: "Dépense"
+                    val expCurr = doc.getString("currency") ?: CurrencyCode.USD
+                    val category = doc.getString("category") ?: ExpenseCategory.OTHER
                     localDb.expenseDao().insert(
                         ExpenseEntity(
-                            title = doc.getString("title") ?: "Dépense",
+                            title = title,
                             amount = amount,
-                            currency = doc.getString("currency") ?: CurrencyCode.USD,
+                            currency = expCurr,
                             expenseDate = expDate,
                             dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(expDate),
-                            category = doc.getString("category") ?: ExpenseCategory.OTHER,
+                            category = category,
                             responsibleName = doc.getString("responsibleName") ?: "",
                             note = doc.getString("note") ?: "",
                             receiptUri = doc.getString("receiptUri") ?: "",
@@ -1362,6 +1529,21 @@ class FirebaseSyncManager(
                             remoteId = doc.id
                         )
                     )
+                    if (amount > 0.0) {
+                        val txCurr = if (expCurr == CurrencyCode.CDF) CurrencyType.CDF else CurrencyType.USD
+                        val txChannel = if (expCurr == CurrencyCode.CDF) PaymentChannel.CASH_CDF else PaymentChannel.CASH_USD
+                        localDb.transactionDao().insertTransaction(
+                            TransactionEntity(
+                                type = TransactionType.EXPENSE,
+                                amount = amount,
+                                currency = txCurr,
+                                paymentChannel = txChannel,
+                                description = "[$category] $title",
+                                timestamp = expDate,
+                                syncStatus = SyncStatus.SYNCED
+                            )
+                        )
+                    }
                     pulled++
                 }
             }
@@ -1453,13 +1635,18 @@ class FirebaseSyncManager(
                     localDb.currencyExchangeDao().findByRemoteId(remoteId) == null
                 ) {
                     val created = (doc.get("createdAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+                    val fromCurr = doc.getString("fromCurrency") ?: CurrencyCode.USD
+                    val fromAmount = (doc.get("fromAmount") as? Number)?.toDouble() ?: 0.0
+                    val rate = (doc.get("rate") as? Number)?.toDouble() ?: 1.0
+                    val toCurr = doc.getString("toCurrency") ?: CurrencyCode.CDF
+                    val toAmount = (doc.get("toAmount") as? Number)?.toDouble() ?: 0.0
                     localDb.currencyExchangeDao().insert(
                         CurrencyExchangeEntity(
-                            fromCurrency = doc.getString("fromCurrency") ?: CurrencyCode.USD,
-                            fromAmount = (doc.get("fromAmount") as? Number)?.toDouble() ?: 0.0,
-                            rate = (doc.get("rate") as? Number)?.toDouble() ?: 1.0,
-                            toCurrency = doc.getString("toCurrency") ?: CurrencyCode.CDF,
-                            toAmount = (doc.get("toAmount") as? Number)?.toDouble() ?: 0.0,
+                            fromCurrency = fromCurr,
+                            fromAmount = fromAmount,
+                            rate = rate,
+                            toCurrency = toCurr,
+                            toAmount = toAmount,
                             actorName = doc.getString("actorName") ?: "Caissier",
                             note = doc.getString("note") ?: "",
                             createdAt = created,
@@ -1468,6 +1655,34 @@ class FirebaseSyncManager(
                             remoteId = doc.id
                         )
                     )
+                    if (fromAmount > 0.0 && toAmount > 0.0) {
+                        val outCurr = if (fromCurr == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+                        val outChannel = if (fromCurr == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+                        val inCurr = if (toCurr == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+                        val inChannel = if (toCurr == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+                        localDb.transactionDao().insertTransaction(
+                            TransactionEntity(
+                                type = TransactionType.EXPENSE,
+                                amount = fromAmount,
+                                currency = outCurr,
+                                paymentChannel = outChannel,
+                                description = "Change restauré sortie ($fromCurr -> $toCurr @ $rate)",
+                                timestamp = created,
+                                syncStatus = SyncStatus.SYNCED
+                            )
+                        )
+                        localDb.transactionDao().insertTransaction(
+                            TransactionEntity(
+                                type = TransactionType.COLLECTION,
+                                amount = toAmount,
+                                currency = inCurr,
+                                paymentChannel = inChannel,
+                                description = "Change restauré entrée ($fromCurr -> $toCurr @ $rate)",
+                                timestamp = created,
+                                syncStatus = SyncStatus.SYNCED
+                            )
+                        )
+                    }
                     pulled++
                 }
             }
@@ -1802,6 +2017,154 @@ class FirebaseSyncManager(
             }
         }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull customer_visits skipped: ${err.message}") }
 
+        runCatching {
+            val scheduleQuery = if (isOwner) {
+                shopDoc.collection("installment_schedules")
+            } else {
+                shopDoc.collection("installment_schedules").whereEqualTo("userId", uid)
+            }
+            val remoteSchedules = scheduleQuery.get().await()
+            for (doc in remoteSchedules.documents) {
+                val remoteId = doc.getString("remoteId")?.ifBlank { doc.id } ?: doc.id
+                val existing = localDb.installmentScheduleDao().findByRemoteId(doc.id)
+                    ?: localDb.installmentScheduleDao().findByRemoteId(remoteId)
+                val remoteUpdated = (doc.get("updatedAtMillis") as? Number)?.toLong()
+                    ?: (doc.get("updatedAt") as? Timestamp)?.toDate()?.time
+                    ?: 0L
+                val saleRemoteId = doc.getString("saleRemoteId").orEmpty()
+                val resolvedSale = if (saleRemoteId.isNotBlank()) localDb.saleDao().findByRemoteId(saleRemoteId) else null
+                val resolvedSaleId = resolvedSale?.id ?: ((doc.get("saleId") as? Number)?.toLong() ?: 0L)
+                val customerRemoteId = doc.getString("customerRemoteId").orEmpty()
+                val resolvedCustomer = if (customerRemoteId.isNotBlank()) localDb.customerDao().findByRemoteId(customerRemoteId) else null
+                val resolvedCustomerId = resolvedCustomer?.id ?: resolvedSale?.customerId ?: ((doc.get("customerId") as? Number)?.toLong() ?: 0L)
+                if (resolvedSaleId <= 0L || resolvedCustomerId <= 0L) continue
+
+                when (SyncConflictResolver.resolveMutableConflict(existing?.isSynced, existing?.updatedAt ?: 0L, remoteUpdated)) {
+                    ConflictOutcome.INSERT_REMOTE -> {
+                        val dueDate = (doc.get("dueDate") as? Number)?.toLong() ?: continue
+                        val amountDue = (doc.get("amountDue") as? Number)?.toDouble() ?: continue
+                        val originalDue = (doc.get("originalDueDate") as? Number)?.toLong()?.takeIf { it > 0L } ?: dueDate
+                        localDb.installmentScheduleDao().insert(
+                            InstallmentScheduleEntity(
+                                remoteId = doc.id,
+                                saleId = resolvedSaleId,
+                                customerId = resolvedCustomerId,
+                                invoiceNumber = doc.getString("invoiceNumber")?.ifBlank { "#KN-$resolvedSaleId" } ?: "#KN-$resolvedSaleId",
+                                installmentNumber = (doc.get("installmentNumber") as? Number)?.toInt() ?: 1,
+                                dueDate = dueDate,
+                                originalDueDate = originalDue,
+                                amountDue = amountDue,
+                                amountPaid = (doc.get("amountPaid") as? Number)?.toDouble() ?: 0.0,
+                                currency = doc.getString("currency") ?: CurrencyCode.USD,
+                                status = doc.getString("status") ?: InstallmentScheduleStatus.UPCOMING,
+                                paidAt = (doc.get("paidAt") as? Number)?.toLong() ?: 0L,
+                                rescheduleReason = doc.getString("rescheduleReason") ?: "",
+                                rescheduledBy = doc.getString("rescheduledBy") ?: "",
+                                updatedAt = remoteUpdated.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                isSynced = true
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.UPDATE_FROM_CLOUD -> if (existing != null) {
+                        localDb.installmentScheduleDao().update(
+                            existing.copy(
+                                dueDate = (doc.get("dueDate") as? Number)?.toLong() ?: existing.dueDate,
+                                originalDueDate = (doc.get("originalDueDate") as? Number)?.toLong()?.takeIf { it > 0L } ?: existing.originalDueDate,
+                                amountPaid = maxOf(existing.amountPaid, (doc.get("amountPaid") as? Number)?.toDouble() ?: 0.0),
+                                status = doc.getString("status") ?: existing.status,
+                                paidAt = maxOf(existing.paidAt, (doc.get("paidAt") as? Number)?.toLong() ?: 0L),
+                                rescheduleReason = doc.getString("rescheduleReason") ?: existing.rescheduleReason,
+                                rescheduledBy = doc.getString("rescheduledBy") ?: existing.rescheduledBy,
+                                updatedAt = remoteUpdated,
+                                isSynced = true,
+                                remoteId = existing.remoteId.ifBlank { doc.id }
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.KEEP_LOCAL -> Unit
+                }
+            }
+        }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull installment_schedules skipped: ${err.message}") }
+
+        runCatching {
+            val reminderQuery = if (isOwner) {
+                shopDoc.collection("installment_reminders")
+            } else {
+                shopDoc.collection("installment_reminders").whereEqualTo("userId", uid)
+            }
+            val remoteReminders = reminderQuery.get().await()
+            for (doc in remoteReminders.documents) {
+                val dedupKey = doc.getString("dedupKey")?.takeIf { it.isNotBlank() } ?: continue
+                val remoteId = doc.getString("remoteId")?.ifBlank { doc.id } ?: doc.id
+                val existing = localDb.installmentReminderDao().findByDedupKey(dedupKey)
+                    ?: localDb.installmentReminderDao().findByRemoteId(doc.id)
+                    ?: localDb.installmentReminderDao().findByRemoteId(remoteId)
+                val remoteUpdated = (doc.get("updatedAtMillis") as? Number)?.toLong()
+                    ?: (doc.get("updatedAt") as? Timestamp)?.toDate()?.time
+                    ?: 0L
+                val saleRemoteId = doc.getString("saleRemoteId").orEmpty()
+                val resolvedSale = if (saleRemoteId.isNotBlank()) localDb.saleDao().findByRemoteId(saleRemoteId) else null
+                val resolvedSaleId = resolvedSale?.id ?: ((doc.get("saleId") as? Number)?.toLong() ?: 0L)
+                val scheduleRemoteId = doc.getString("scheduleRemoteId").orEmpty()
+                val resolvedSchedule = if (scheduleRemoteId.isNotBlank()) localDb.installmentScheduleDao().findByRemoteId(scheduleRemoteId) else null
+                val resolvedScheduleId = resolvedSchedule?.id ?: ((doc.get("scheduleId") as? Number)?.toLong() ?: 0L)
+                if (resolvedSaleId <= 0L) continue
+
+                when (SyncConflictResolver.resolveMutableConflict(existing?.isSynced, existing?.updatedAt ?: 0L, remoteUpdated)) {
+                    ConflictOutcome.INSERT_REMOTE -> {
+                        val created = (doc.get("createdAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+                        localDb.installmentReminderDao().insertIgnore(
+                            InstallmentReminderEntity(
+                                remoteId = doc.id,
+                                dedupKey = dedupKey,
+                                saleId = resolvedSaleId,
+                                invoiceNumber = doc.getString("invoiceNumber")?.ifBlank { "#KN-$resolvedSaleId" } ?: "#KN-$resolvedSaleId",
+                                scheduleId = resolvedScheduleId,
+                                installmentNumber = (doc.get("installmentNumber") as? Number)?.toInt() ?: 1,
+                                customerId = resolvedSale?.customerId ?: ((doc.get("customerId") as? Number)?.toLong() ?: 0L),
+                                customerName = doc.getString("customerName") ?: "Client",
+                                customerPhone = doc.getString("customerPhone") ?: "",
+                                currency = doc.getString("currency") ?: CurrencyCode.USD,
+                                installmentAmount = (doc.get("installmentAmount") as? Number)?.toDouble() ?: 0.0,
+                                remainingBalance = (doc.get("remainingBalance") as? Number)?.toDouble() ?: 0.0,
+                                dueDate = (doc.get("dueDate") as? Number)?.toLong() ?: created,
+                                triggerType = doc.getString("triggerType") ?: ReminderTriggerType.D_0,
+                                messageFr = doc.getString("messageFr") ?: "",
+                                channelMode = doc.getString("channelMode") ?: ReminderChannelMode.WHATSAPP_MANUAL,
+                                status = doc.getString("status") ?: ReminderDispatchStatus.PENDING_MANUAL,
+                                providerMessageId = doc.getString("providerMessageId") ?: "",
+                                failureReason = doc.getString("failureReason") ?: "",
+                                scheduledDayKey = doc.getString("scheduledDayKey") ?: TimeUtils.todayKey(created),
+                                sentAtMillis = (doc.get("sentAtMillis") as? Number)?.toLong() ?: 0L,
+                                createdAt = created,
+                                updatedAt = remoteUpdated.takeIf { it > 0L } ?: created,
+                                isSynced = true
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.UPDATE_FROM_CLOUD -> if (existing != null) {
+                        localDb.installmentReminderDao().update(
+                            existing.copy(
+                                channelMode = doc.getString("channelMode") ?: existing.channelMode,
+                                status = doc.getString("status") ?: existing.status,
+                                providerMessageId = doc.getString("providerMessageId")?.ifBlank { existing.providerMessageId } ?: existing.providerMessageId,
+                                failureReason = doc.getString("failureReason") ?: existing.failureReason,
+                                sentAtMillis = maxOf(existing.sentAtMillis, (doc.get("sentAtMillis") as? Number)?.toLong() ?: 0L),
+                                updatedAt = remoteUpdated,
+                                isSynced = true,
+                                remoteId = existing.remoteId.ifBlank { doc.id }
+                            )
+                        )
+                        pulled++
+                    }
+                    ConflictOutcome.KEEP_LOCAL -> Unit
+                }
+            }
+        }.onFailure { err -> CrashReporter.logBreadcrumb(TAG, "Pull installment_reminders skipped: ${err.message}") }
+
         return pulled
     }
 
@@ -1917,6 +2280,307 @@ class FirebaseSyncManager(
         }
         awaitClose {
             runCatching { registration?.remove() }
+        }
+    }
+
+    fun getSavedPendingShopId(uid: String): String {
+        if (uid.isBlank()) return "kasa_kolwezi_main"
+        return runCatching {
+            KasaPreferences.get(context)
+                .getString("pending_request_shop_$uid", null)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "kasa_kolwezi_main"
+    }
+
+    fun savePendingShopId(uid: String, shopId: String) {
+        if (uid.isBlank() || shopId.isBlank()) return
+        runCatching {
+            KasaPreferences.get(context).edit()
+                .putString("pending_request_shop_$uid", shopId.trim())
+                .apply()
+        }
+    }
+
+    private fun docToAccessRequestRecord(doc: com.google.firebase.firestore.DocumentSnapshot): AccessRequestRecord? {
+        if (!doc.exists()) return null
+        val uid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
+        val status = doc.getString("status")?.uppercase()?.takeIf { it.isNotBlank() } ?: AccessRequestStatus.PENDING
+        return AccessRequestRecord(
+            uid = uid,
+            email = doc.getString("email") ?: "",
+            shopId = doc.getString("shopId") ?: "",
+            fullName = doc.getString("fullName") ?: "",
+            phone = doc.getString("phone") ?: "",
+            requestedRole = doc.getString("requestedRole") ?: "agent",
+            assignedRole = doc.getString("assignedRole") ?: "",
+            note = doc.getString("note") ?: "",
+            status = status,
+            rejectionReason = doc.getString("rejectionReason") ?: "",
+            createdAtMillis = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: 0L,
+            updatedAtMillis = (doc.get("updatedAt") as? Timestamp)?.toDate()?.time ?: 0L,
+            resolvedAtMillis = (doc.get("resolvedAt") as? Timestamp)?.toDate()?.time ?: 0L
+        )
+    }
+
+    fun observeShopAccessRequests(): Flow<List<AccessRequestRecord>> = callbackFlow {
+        var registration: ListenerRegistration? = null
+        try {
+            val user = getAuthOrNull()?.currentUser
+            val db = if (user != null) getFirestoreOrNull() else null
+            val claims = if (user != null) KasaFirebaseService.resolveShopClaims(context, forceRefresh = false) else null
+            val shopId = claims?.shopId
+            if (user == null || db == null || shopId.isNullOrBlank() || claims.role != "owner") {
+                trySend(emptyList())
+                close()
+                return@callbackFlow
+            }
+
+            val path = "shops/$shopId/access_requests"
+            registration = db.collection("shops").document(shopId)
+                .collection("access_requests")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        handleFirestoreError(error, OperationType.LIST, path)
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { docToAccessRequestRecord(it) } ?: emptyList()
+                    trySend(list)
+                }
+        } catch (t: Throwable) {
+            CrashReporter.logBreadcrumb(TAG, "observeShopAccessRequests skipped: ${t.message}")
+            trySend(emptyList())
+            close()
+        }
+        awaitClose {
+            runCatching { registration?.remove() }
+        }
+    }
+
+    suspend fun fetchMyAccessRequest(shopId: String): AccessRequestRecord? = withContext(Dispatchers.IO) {
+        val cleanShopId = shopId.trim()
+        if (cleanShopId.isBlank()) return@withContext null
+        val user = getAuthOrNull()?.currentUser ?: return@withContext null
+        val db = getFirestoreOrNull() ?: return@withContext null
+        val path = "shops/$cleanShopId/access_requests/${user.uid}"
+        try {
+            val snap = db.collection("shops").document(cleanShopId)
+                .collection("access_requests").document(user.uid)
+                .get()
+                .await()
+            docToAccessRequestRecord(snap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            null
+        }
+    }
+
+    suspend fun submitAccessRequest(
+        shopId: String,
+        fullName: String,
+        phone: String,
+        requestedRole: String,
+        note: String
+    ): Result<AccessRequestRecord> = withContext(Dispatchers.IO) {
+        val cleanShopId = shopId.trim()
+        if (!Regex("^[A-Za-z0-9_-]{1,64}$").matches(cleanShopId)) {
+            return@withContext Result.failure(IllegalArgumentException("Identifiant boutique invalide (ex: kasa_kolwezi_main)."))
+        }
+        val cleanName = fullName.trim().take(100)
+        if (cleanName.length < 2) {
+            return@withContext Result.failure(IllegalArgumentException("Nom complet requis (min. 2 caractères)."))
+        }
+        if (!isOnline()) {
+            return@withContext Result.failure(IllegalStateException("Appareil hors ligne. Connexion requise pour envoyer la demande."))
+        }
+        val user = getAuthOrNull()?.currentUser
+            ?: return@withContext Result.failure(IllegalStateException("Connexion Google requise."))
+
+        val cleanPhone = phone.trim().take(40)
+        val cleanRole = if (requestedRole == "owner") "owner" else "agent"
+        val cleanNote = note.trim().take(200)
+        savePendingShopId(user.uid, cleanShopId)
+
+        val now = System.currentTimeMillis()
+        val functions = getFunctionsOrNull()
+        if (functions != null) {
+            val fnOutcome = runCatching {
+                functions.getHttpsCallable("submitAccessRequest").call(
+                    hashMapOf(
+                        "shopId" to cleanShopId,
+                        "fullName" to cleanName,
+                        "phone" to cleanPhone,
+                        "requestedRole" to cleanRole,
+                        "note" to cleanNote
+                    )
+                ).await()
+            }
+            if (fnOutcome.isSuccess) {
+                return@withContext Result.success(
+                    fetchMyAccessRequest(cleanShopId) ?: AccessRequestRecord(
+                        uid = user.uid,
+                        email = user.email.orEmpty(),
+                        shopId = cleanShopId,
+                        fullName = cleanName,
+                        phone = cleanPhone,
+                        requestedRole = cleanRole,
+                        note = cleanNote,
+                        status = AccessRequestStatus.PENDING,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+            val fnErr = fnOutcome.exceptionOrNull()
+            if (fnErr is CancellationException) throw fnErr
+            val code = (fnErr as? FirebaseFunctionsException)?.code
+            if (code != FirebaseFunctionsException.Code.NOT_FOUND &&
+                code != FirebaseFunctionsException.Code.UNAVAILABLE
+            ) {
+                val friendly = fnErr?.let { mapFunctionsError(it) } ?: "Erreur d'envoi de la demande."
+                return@withContext Result.failure(Exception(friendly, fnErr))
+            }
+        }
+
+        // Authorized fallback write directly to own PENDING access_requests/{uid} doc per firestore.rules
+        val db = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Firestore indisponible."))
+        val path = "shops/$cleanShopId/access_requests/${user.uid}"
+        try {
+            val docRef = db.collection("shops").document(cleanShopId)
+                .collection("access_requests").document(user.uid)
+            val existing = docRef.get().await()
+            val payload = hashMapOf<String, Any>(
+                "uid" to user.uid,
+                "email" to (user.email ?: ""),
+                "shopId" to cleanShopId,
+                "fullName" to cleanName,
+                "phone" to cleanPhone,
+                "requestedRole" to cleanRole,
+                "note" to cleanNote,
+                "status" to AccessRequestStatus.PENDING,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existing.exists()) {
+                val createdAtVal = existing.get("createdAt")
+                if (createdAtVal != null) {
+                    payload["createdAt"] = createdAtVal
+                } else {
+                    payload["createdAt"] = FieldValue.serverTimestamp()
+                }
+            } else {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            docRef.set(payload).await()
+            Result.success(
+                fetchMyAccessRequest(cleanShopId) ?: AccessRequestRecord(
+                    uid = user.uid,
+                    email = user.email.orEmpty(),
+                    shopId = cleanShopId,
+                    fullName = cleanName,
+                    phone = cleanPhone,
+                    requestedRole = cleanRole,
+                    note = cleanNote,
+                    status = AccessRequestStatus.PENDING,
+                    createdAtMillis = now,
+                    updatedAtMillis = now
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveAccessRequest(
+        targetUid: String,
+        decision: String,
+        assignedRole: String,
+        reason: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanTarget = targetUid.trim()
+        if (cleanTarget.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("UID utilisateur manquant."))
+        }
+        if (!isOnline()) {
+            return@withContext Result.failure(IllegalStateException("Appareil hors ligne. Connexion requise pour valider."))
+        }
+        getAuthOrNull()?.currentUser
+            ?: return@withContext Result.failure(IllegalStateException("Connexion Google requise."))
+        val claims = KasaFirebaseService.resolveShopClaims(context, forceRefresh = false)
+        val shopId = claims?.shopId
+        if (shopId.isNullOrBlank() || claims.role != "owner") {
+            return@withContext Result.failure(IllegalStateException("Seul le propriétaire de la boutique peut valider cette liste."))
+        }
+        val functions = getFunctionsOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Functions indisponible."))
+
+        try {
+            val safeDecision = if (decision.equals(AccessRequestStatus.REJECTED, ignoreCase = true)) {
+                AccessRequestStatus.REJECTED
+            } else {
+                AccessRequestStatus.APPROVED
+            }
+            val safeRole = if (assignedRole == "owner") "owner" else "agent"
+            functions.getHttpsCallable("resolveAccessRequest").call(
+                hashMapOf(
+                    "shopId" to shopId,
+                    "targetUid" to cleanTarget,
+                    "decision" to safeDecision,
+                    "assignedRole" to safeRole,
+                    "reason" to reason.trim().take(200)
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val friendly = mapFunctionsError(e)
+            CrashReporter.logBreadcrumb(TAG, "resolveAccessRequest error: $friendly")
+            Result.failure(Exception(friendly, e))
+        }
+    }
+
+    suspend fun assignUserRoleDirect(targetUid: String, role: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Veuillez saisir un UID valide."))
+        }
+        if (!isOnline()) {
+            return@withContext Result.failure(IllegalStateException("Connexion Internet requise pour assigner un rôle."))
+        }
+        getAuthOrNull()?.currentUser
+            ?: return@withContext Result.failure(IllegalStateException("Connexion Google requise."))
+        val claims = KasaFirebaseService.resolveShopClaims(context, forceRefresh = false)
+        val shopId = claims?.shopId
+        if (shopId.isNullOrBlank() || claims.role != "owner") {
+            return@withContext Result.failure(IllegalStateException("Action réservée au Propriétaire (OWNER)."))
+        }
+        val functions = getFunctionsOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Functions indisponible."))
+
+        try {
+            val safeRole = if (role == "owner") "owner" else "agent"
+            functions.getHttpsCallable("setUserRole").call(
+                hashMapOf(
+                    "uid" to cleanUid,
+                    "shopId" to shopId,
+                    "role" to safeRole
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val friendly = mapFunctionsError(e)
+            CrashReporter.logBreadcrumb(TAG, "assignUserRoleDirect error: $friendly")
+            Result.failure(Exception(friendly, e))
         }
     }
 }

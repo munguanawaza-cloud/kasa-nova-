@@ -1,0 +1,1488 @@
+--- a/app/src/main/java/com/example/core/KasaPreferences.kt
++++ b/app/src/main/java/com/example/core/KasaPreferences.kt
+@@ -4,7 +4,6 @@
+ import android.content.SharedPreferences
+ import androidx.security.crypto.EncryptedSharedPreferences
+ import androidx.security.crypto.MasterKey
+-import java.security.KeyStore
+ 
+ /**
+  * Provides EncryptedSharedPreferences backed by Android Keystore MasterKey with automatic fallback recovery on corruption.
+@@ -44,13 +43,10 @@
+     internal fun reset(context: Context) {
+         val appContext = context.applicationContext
+         instance = null
++        // Never delete "_androidx_security_master_key_" from AndroidKeyStore here:
++        // DbEncryption shares that default MasterKey alias to protect SQLCipher passphrases.
+         runCatching {
+             appContext.deleteSharedPreferences(PREFS_FILE_NAME)
+-            val keyStore = KeyStore.getInstance("AndroidKeyStore")
+-            keyStore.load(null)
+-            if (keyStore.containsAlias("_androidx_security_master_key_")) {
+-                keyStore.deleteEntry("_androidx_security_master_key_")
+-            }
+         }
+     }
+ 
+
+--- a/app/src/main/java/com/example/core/DbSafety.kt
++++ b/app/src/main/java/com/example/core/DbSafety.kt
+@@ -1,25 +1,50 @@
+ package com.example.core
+ 
+ import android.content.Context
++import com.example.data.local.KasaDatabase
+ import java.io.File
+ import java.security.SecureRandom
+ 
+ object DbSafety {
+     private const val PREF_KEY_PASSPHRASE = "kasa_sqlcipher_passphrase_hex"
+ 
++    fun hasDatabaseArtifacts(context: Context, dbName: String = KasaDatabase.DB_NAME): Boolean {
++        val dbFile = context.getDatabasePath(dbName)
++        val artifacts = listOf(
++            dbFile,
++            File(dbFile.path + "-wal"),
++            File(dbFile.path + "-shm"),
++            File(dbFile.path + "-journal")
++        )
++        return artifacts.any { it.exists() && it.length() > 0L }
++    }
++
+     fun getPassphraseHex(context: Context): String {
++        val hasExistingDb = hasDatabaseArtifacts(context)
+         val prefs = try {
+             KasaPreferences.get(context)
+         } catch (e: Exception) {
++            if (hasExistingDb) {
++                throw IllegalStateException(
++                    "Preferences inaccessible while database exists; refusing destructive reset",
++                    e
++                )
++            }
+             KasaPreferences.reset(context)
+             KasaPreferences.get(context)
+         }
+         var hex = prefs.getString(PREF_KEY_PASSPHRASE, null)
+         if (hex == null || hex.length != 64) {
++            if (hasExistingDb) {
++                throw IllegalStateException(
++                    "Database files exist but SQLCipher backup key is missing; refusing key regeneration"
++                )
++            }
+             val randomBytes = ByteArray(32)
+             SecureRandom().nextBytes(randomBytes)
+             hex = randomBytes.joinToString("") { "%02x".format(it) }
+-            prefs.edit().putString(PREF_KEY_PASSPHRASE, hex).commit()
++            val committed = prefs.edit().putString(PREF_KEY_PASSPHRASE, hex).commit()
++            check(committed) { "Unable to commit database passphrase to preferences" }
+         }
+         return hex
+     }
+@@ -37,6 +62,55 @@
+ 
+     fun passphrase(context: Context): ByteArray = getPassphraseBytes(context)
+ 
++    fun createBackupCopy(
++        context: Context,
++        dbName: String = KasaDatabase.DB_NAME,
++        backupFile: File? = null
++    ): File {
++        val sourceDb = context.getDatabasePath(dbName)
++        check(sourceDb.exists() && sourceDb.length() > 0L) {
++            "Source database $dbName does not exist or is empty"
++        }
++        val target = backupFile ?: File(
++            File(context.filesDir, "db_backups").apply { mkdirs() },
++            "${dbName.removeSuffix(".db")}_${System.currentTimeMillis()}.bak"
++        )
++        target.parentFile?.mkdirs()
++        sourceDb.copyTo(target, overwrite = true)
++        return target
++    }
++
++    fun restoreFromBackup(
++        context: Context,
++        backupFile: File,
++        dbName: String = KasaDatabase.DB_NAME
++    ): Boolean {
++        if (!backupFile.exists() || backupFile.length() == 0L) return false
++        val targetDb = context.getDatabasePath(dbName)
++        targetDb.parentFile?.mkdirs()
++        val preRestoreSafetyCopy = if (targetDb.exists() && targetDb.length() > 0L) {
++            File(targetDb.parentFile, "${targetDb.name}.pre-restore-${System.currentTimeMillis()}").also {
++                runCatching { targetDb.copyTo(it, overwrite = true) }
++            }
++        } else {
++            null
++        }
++        return runCatching {
++            listOf("-wal", "-shm", "-journal").forEach { suffix ->
++                val sidecar = File(targetDb.path + suffix)
++                if (sidecar.exists()) sidecar.delete()
++            }
++            backupFile.copyTo(targetDb, overwrite = true)
++            check(targetDb.exists() && targetDb.length() == backupFile.length())
++            true
++        }.getOrElse {
++            if (preRestoreSafetyCopy != null && preRestoreSafetyCopy.exists()) {
++                runCatching { preRestoreSafetyCopy.copyTo(targetDb, overwrite = true) }
++            }
++            false
++        }
++    }
++
+     fun quarantine(context: Context, dbName: String) {
+         val dbFile = context.getDatabasePath(dbName)
+         val timestamp = System.currentTimeMillis()
+
+--- a/app/src/main/java/com/example/data/local/DbEncryption.kt
++++ b/app/src/main/java/com/example/data/local/DbEncryption.kt
+@@ -1,13 +1,15 @@
+ package com.example.data.local
+ 
+ import android.content.Context
++import android.content.SharedPreferences
+ import android.os.Build
++import androidx.annotation.VisibleForTesting
+ import androidx.security.crypto.EncryptedSharedPreferences
+ import androidx.security.crypto.MasterKey
+ import com.example.core.CrashReporter
++import com.example.core.DbSafety
+ import net.sqlcipher.database.SQLiteDatabase
+ import net.sqlcipher.database.SupportFactory
+-import java.io.File
+ import java.security.SecureRandom
+ 
+ object DbEncryption {
+@@ -28,22 +30,27 @@
+ 
+     @Synchronized
+     private fun getOrCreatePassphrase(context: Context): ByteArray {
+-        val dbFile = context.getDatabasePath(KasaDatabase.DB_NAME)
+-        val dbArtifacts = listOf(
+-            dbFile,
+-            File(dbFile.path + "-wal"),
+-            File(dbFile.path + "-shm"),
+-            File(dbFile.path + "-journal")
++        val hasExistingDb = DbSafety.hasDatabaseArtifacts(context, KasaDatabase.DB_NAME)
++        return resolvePassphraseForTest(
++            hasExistingDb = hasExistingDb,
++            prefsProvider = { createEncryptedPrefs(context) },
++            prefsCleaner = { runCatching { context.deleteSharedPreferences(PREFS_NAME) } }
+         )
+-        val hasExistingDb = dbArtifacts.any { it.exists() && it.length() > 0L }
++    }
+ 
++    @VisibleForTesting
++    internal fun resolvePassphraseForTest(
++        hasExistingDb: Boolean,
++        prefsProvider: () -> SharedPreferences,
++        prefsCleaner: () -> Unit = {}
++    ): ByteArray {
+         val sharedPreferences = try {
+-            createEncryptedPrefs(context)
++            prefsProvider()
+         } catch (e: Exception) {
+             CrashReporter.recordNonFatal(TAG, "EncryptedSharedPreferences initialization failed", e)
+             if (!hasExistingDb) {
+-                runCatching { context.deleteSharedPreferences(PREFS_NAME) }
+-                createEncryptedPrefs(context)
++                prefsCleaner()
++                prefsProvider()
+             } else {
+                 throw IllegalStateException("Keystore inaccessible while encrypted database exists; refusing destructive reset", e)
+             }
+
+--- a/app/src/main/java/com/example/data/local/KasaDao.kt
++++ b/app/src/main/java/com/example/data/local/KasaDao.kt
+@@ -203,6 +203,9 @@
+         dayKey: String,
+         schedules: List<InstallmentScheduleEntity>
+     ): Long {
++        if (sale.remoteId.isNotBlank()) {
++            findByRemoteId(sale.remoteId)?.let { return it.id }
++        }
+         val product = productDao.getById(sale.productId)
+             ?: throw IllegalStateException("Product not found")
+         require(product.stockQuantity >= sale.quantity) { "Insufficient stock" }
+@@ -282,6 +285,9 @@
+         customerDao: CustomerDao,
+         scheduleDao: InstallmentScheduleDao
+     ): PaymentEntity {
++        if (payment.remoteId.isNotBlank()) {
++            paymentDao.findByRemoteId(payment.remoteId)?.let { return it }
++        }
+         val currentSale = getById(saleId)
+             ?: throw IllegalStateException("Vente introuvable")
+         require(!currentSale.isCancelled) { "Vente annulée : encaissement refusé" }
+@@ -350,6 +356,7 @@
+         nowMillis: Long,
+         dayKey: String,
+         productDao: ProductDao,
++        paymentDao: PaymentDao,
+         stockMovementDao: StockMovementDao,
+         scheduleDao: InstallmentScheduleDao,
+         expenseDao: ExpenseDao,
+@@ -388,13 +395,17 @@
+             )
+         }
+ 
+-        if (sale.paidAmount > 0.0) {
++        val recordedDiscounts = paymentDao.getForSaleNow(saleId)
++            .sumOf { it.discountApplied.coerceAtLeast(0.0) }
++        val netCashToRefund = (sale.paidAmount - recordedDiscounts).coerceIn(0.0, sale.paidAmount)
++
++        if (netCashToRefund > 0.0) {
+             val txCurr = if (sale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
+             val txChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+             expenseDao.insert(
+                 ExpenseEntity(
+                     title = "Remboursement annulation #KN-$saleId",
+-                    amount = sale.paidAmount,
++                    amount = netCashToRefund,
+                     currency = sale.currency,
+                     expenseDate = nowMillis,
+                     dayKey = dayKey,
+@@ -408,7 +419,7 @@
+             transactionDao.insertTransaction(
+                 TransactionEntity(
+                     type = TransactionType.EXPENSE,
+-                    amount = sale.paidAmount,
++                    amount = netCashToRefund,
+                     currency = txCurr,
+                     paymentChannel = txChannel,
+                     customerName = sale.customerName,
+@@ -444,6 +455,9 @@
+     @Query("SELECT * FROM payments WHERE sale_id = :saleId ORDER BY payment_date DESC")
+     fun observeForSale(saleId: Long): Flow<List<PaymentEntity>>
+ 
++    @Query("SELECT * FROM payments WHERE sale_id = :saleId ORDER BY payment_date DESC")
++    suspend fun getForSaleNow(saleId: Long): List<PaymentEntity>
++
+     @Query("SELECT * FROM payments WHERE day_key = :dayKey")
+     suspend fun getByDay(dayKey: String): List<PaymentEntity>
+ 
+
+--- a/app/src/main/java/com/example/data/KasaOfflineRepository.kt
++++ b/app/src/main/java/com/example/data/KasaOfflineRepository.kt
+@@ -286,6 +286,12 @@
+             val unitCost = freshProduct.unitCost(currency)
+             val totalPrice = unitPrice * quantity
+             val profitAmount = (unitPrice - unitCost) * quantity
++            require(unitPrice.isFinite() && totalPrice.isFinite() && totalPrice > 0.0) {
++                "Le prix total de la vente doit être positif"
++            }
++            require(unitCost.isFinite() && profitAmount.isFinite()) {
++                "Coût ou marge invalide"
++            }
+             require(profitAmount >= 0.0) { "Marge négative bloquée : le prix de vente est inférieur au coût" }
+ 
+             val paidAmount = if (saleType == SaleType.CASH) {
+@@ -405,7 +411,7 @@
+             }
+             require(!freshSale.isCancelled) { "Vente annulée : encaissement refusé" }
+             require(freshSale.remainingAmount > 0.001) { "Cette vente est déjà entièrement soldée" }
+-            require(amount > 0.0) { "Le montant encaissé doit être positif" }
++            require(amount.isFinite() && amount > 0.0) { "Le montant encaissé doit être positif" }
+             require(amount <= freshSale.remainingAmount + 0.001) {
+                 "Surpaiement refusé : le montant dépasse le solde restant"
+             }
+@@ -484,6 +490,7 @@
+                 nowMillis = now,
+                 dayKey = TimeUtils.todayKey(now),
+                 productDao = localDb.productDao(),
++                paymentDao = localDb.paymentDao(),
+                 stockMovementDao = localDb.stockMovementDao(),
+                 scheduleDao = localDb.installmentScheduleDao(),
+                 expenseDao = localDb.expenseDao(),
+@@ -505,7 +512,11 @@
+         note: String = "",
+         receiptUri: String = ""
+     ) {
+-        require(amount > 0.0) { "Expense amount must be positive" }
++        require(title.trim().isNotEmpty()) { "Titre de dépense requis" }
++        require(amount.isFinite() && amount > 0.0) { "Expense amount must be positive" }
++        require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) {
++            "Devise invalide : seules USD et CDF sont autorisées"
++        }
+         val now = TimeUtils.nowMillis()
+         localDb.expenseDao().recordExpenseAtomic(
+             expense = ExpenseEntity(
+@@ -534,8 +545,8 @@
+     ): Result<CurrencyExchangeEntity> {
+         return try {
+             require(fromCurrency == CurrencyCode.USD || fromCurrency == CurrencyCode.CDF) { "Devise source invalide" }
+-            require(fromAmount > 0.0) { "Montant source invalide" }
+-            require(rate > 0.0) { "Taux de change invalide" }
++            require(fromAmount.isFinite() && fromAmount > 0.0) { "Montant source invalide" }
++            require(rate.isFinite() && rate > 0.0) { "Taux de change invalide" }
+ 
+             val toCurrency = if (fromCurrency == CurrencyCode.USD) CurrencyCode.CDF else CurrencyCode.USD
+             val toAmount = if (fromCurrency == CurrencyCode.USD) fromAmount * rate else fromAmount / rate
+@@ -595,7 +606,7 @@
+             val cleanName = supplierName.trim()
+             require(cleanName.isNotBlank()) { "Nom du fournisseur requis" }
+             require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) { "Devise invalide" }
+-            require(totalAmount > 0.0) { "Montant invalide" }
++            require(totalAmount.isFinite() && totalAmount > 0.0) { "Montant invalide" }
+             val now = TimeUtils.nowMillis()
+             val entity = SupplierDebtEntity(
+                 remoteId = "sup_${now}_${cleanName.hashCode().toUInt()}",
+@@ -626,6 +637,7 @@
+         note: String = ""
+     ): Result<SupplierDebtEntity> {
+         return try {
++            require(amount.isFinite() && amount > 0.0) { "Montant invalide pour le règlement fournisseur" }
+             val now = TimeUtils.nowMillis()
+             val updated = localDb.supplierDebtDao().recordSupplierPaymentAtomic(
+                 debtId = debtId,
+
+--- a/app/src/main/java/com/example/data/sync/FirebaseSyncManager.kt
++++ b/app/src/main/java/com/example/data/sync/FirebaseSyncManager.kt
+@@ -12,6 +12,7 @@
+ import com.example.data.local.ChatEntity
+ import com.example.data.local.CurrencyCode
+ import com.example.data.local.CurrencyExchangeEntity
++import com.example.data.local.CurrencyType
+ import com.example.data.local.CustomerEntity
+ import com.example.data.local.CustomerSource
+ import com.example.data.local.CustomerStatus
+@@ -24,6 +25,7 @@
+ import com.example.data.local.FleetVehicleStatus
+ import com.example.data.local.GpsRoutePointEntity
+ import com.example.data.local.KasaDatabase
++import com.example.data.local.PaymentChannel
+ import com.example.data.local.PaymentEntity
+ import com.example.data.local.ProductCategory
+ import com.example.data.local.ProductEntity
+@@ -32,6 +34,9 @@
+ import com.example.data.local.StockMovementEntity
+ import com.example.data.local.SupplierDebtEntity
+ import com.example.data.local.SupplierDebtStatus
++import com.example.data.local.SyncStatus
++import com.example.data.local.TransactionEntity
++import com.example.data.local.TransactionType
+ import com.example.data.local.VisitOutcome
+ import com.example.data.local.WorkShiftEntity
+ import com.example.utils.TimeUtils
+@@ -1311,19 +1316,38 @@
+                     val payTime = (doc.get("paymentDate") as? Number)?.toLong()
+                         ?: (doc.get("createdAt") as? Timestamp)?.toDate()?.time
+                         ?: System.currentTimeMillis()
++                    val payAmount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0
++                    val payCurr = doc.getString("currency") ?: CurrencyCode.USD
++                    val custName = doc.getString("customerName") ?: ""
+                     localDb.paymentDao().insert(
+                         PaymentEntity(
+                             saleId = (doc.get("saleId") as? Number)?.toLong() ?: 0L,
+-                            customerName = doc.getString("customerName") ?: "",
+-                            amount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0,
++                            customerName = custName,
++                            amount = payAmount,
+                             discountApplied = (doc.get("discountApplied") as? Number)?.toDouble() ?: 0.0,
+-                            currency = doc.getString("currency") ?: CurrencyCode.USD,
++                            currency = payCurr,
+                             paymentDate = payTime,
+                             dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(payTime),
+                             isSynced = true,
+                             remoteId = doc.id
+                         )
+                     )
++                    if (payAmount > 0.0) {
++                        val txCurr = if (payCurr == CurrencyCode.CDF) CurrencyType.CDF else CurrencyType.USD
++                        val txChannel = if (payCurr == CurrencyCode.CDF) PaymentChannel.CASH_CDF else PaymentChannel.CASH_USD
++                        localDb.transactionDao().insertTransaction(
++                            TransactionEntity(
++                                type = TransactionType.COLLECTION,
++                                amount = payAmount,
++                                currency = txCurr,
++                                paymentChannel = txChannel,
++                                customerName = custName,
++                                description = "Encaissement restauré (${doc.id})",
++                                timestamp = payTime,
++                                syncStatus = SyncStatus.SYNCED
++                            )
++                        )
++                    }
+                     pulled++
+                 }
+             }
+@@ -1347,14 +1371,17 @@
+                 if (existing == null) {
+                     val amount = (doc.get("amount") as? Number)?.toDouble() ?: continue
+                     val expDate = (doc.get("createdAt") as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis()
++                    val title = doc.getString("title") ?: "Dépense"
++                    val expCurr = doc.getString("currency") ?: CurrencyCode.USD
++                    val category = doc.getString("category") ?: ExpenseCategory.OTHER
+                     localDb.expenseDao().insert(
+                         ExpenseEntity(
+-                            title = doc.getString("title") ?: "Dépense",
++                            title = title,
+                             amount = amount,
+-                            currency = doc.getString("currency") ?: CurrencyCode.USD,
++                            currency = expCurr,
+                             expenseDate = expDate,
+                             dayKey = doc.getString("dayKey") ?: TimeUtils.todayKey(expDate),
+-                            category = doc.getString("category") ?: ExpenseCategory.OTHER,
++                            category = category,
+                             responsibleName = doc.getString("responsibleName") ?: "",
+                             note = doc.getString("note") ?: "",
+                             receiptUri = doc.getString("receiptUri") ?: "",
+@@ -1362,6 +1389,21 @@
+                             remoteId = doc.id
+                         )
+                     )
++                    if (amount > 0.0) {
++                        val txCurr = if (expCurr == CurrencyCode.CDF) CurrencyType.CDF else CurrencyType.USD
++                        val txChannel = if (expCurr == CurrencyCode.CDF) PaymentChannel.CASH_CDF else PaymentChannel.CASH_USD
++                        localDb.transactionDao().insertTransaction(
++                            TransactionEntity(
++                                type = TransactionType.EXPENSE,
++                                amount = amount,
++                                currency = txCurr,
++                                paymentChannel = txChannel,
++                                description = "[$category] $title",
++                                timestamp = expDate,
++                                syncStatus = SyncStatus.SYNCED
++                            )
++                        )
++                    }
+                     pulled++
+                 }
+             }
+@@ -1453,13 +1495,18 @@
+                     localDb.currencyExchangeDao().findByRemoteId(remoteId) == null
+                 ) {
+                     val created = (doc.get("createdAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
++                    val fromCurr = doc.getString("fromCurrency") ?: CurrencyCode.USD
++                    val fromAmount = (doc.get("fromAmount") as? Number)?.toDouble() ?: 0.0
++                    val rate = (doc.get("rate") as? Number)?.toDouble() ?: 1.0
++                    val toCurr = doc.getString("toCurrency") ?: CurrencyCode.CDF
++                    val toAmount = (doc.get("toAmount") as? Number)?.toDouble() ?: 0.0
+                     localDb.currencyExchangeDao().insert(
+                         CurrencyExchangeEntity(
+-                            fromCurrency = doc.getString("fromCurrency") ?: CurrencyCode.USD,
+-                            fromAmount = (doc.get("fromAmount") as? Number)?.toDouble() ?: 0.0,
+-                            rate = (doc.get("rate") as? Number)?.toDouble() ?: 1.0,
+-                            toCurrency = doc.getString("toCurrency") ?: CurrencyCode.CDF,
+-                            toAmount = (doc.get("toAmount") as? Number)?.toDouble() ?: 0.0,
++                            fromCurrency = fromCurr,
++                            fromAmount = fromAmount,
++                            rate = rate,
++                            toCurrency = toCurr,
++                            toAmount = toAmount,
+                             actorName = doc.getString("actorName") ?: "Caissier",
+                             note = doc.getString("note") ?: "",
+                             createdAt = created,
+@@ -1468,6 +1515,34 @@
+                             remoteId = doc.id
+                         )
+                     )
++                    if (fromAmount > 0.0 && toAmount > 0.0) {
++                        val outCurr = if (fromCurr == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
++                        val outChannel = if (fromCurr == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
++                        val inCurr = if (toCurr == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
++                        val inChannel = if (toCurr == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
++                        localDb.transactionDao().insertTransaction(
++                            TransactionEntity(
++                                type = TransactionType.EXPENSE,
++                                amount = fromAmount,
++                                currency = outCurr,
++                                paymentChannel = outChannel,
++                                description = "Change restauré sortie ($fromCurr -> $toCurr @ $rate)",
++                                timestamp = created,
++                                syncStatus = SyncStatus.SYNCED
++                            )
++                        )
++                        localDb.transactionDao().insertTransaction(
++                            TransactionEntity(
++                                type = TransactionType.COLLECTION,
++                                amount = toAmount,
++                                currency = inCurr,
++                                paymentChannel = inChannel,
++                                description = "Change restauré entrée ($fromCurr -> $toCurr @ $rate)",
++                                timestamp = created,
++                                syncStatus = SyncStatus.SYNCED
++                            )
++                        )
++                    }
+                     pulled++
+                 }
+             }
+
+--- a/app/src/main/java/com/example/ui/KasaViewModel.kt
++++ b/app/src/main/java/com/example/ui/KasaViewModel.kt
+@@ -838,6 +838,11 @@
+         onSuccess: (SaleEntity) -> Unit,
+         onError: (String) -> Unit
+     ) {
++        if (_uiState.value.isOperationBusy) {
++            onError("Opération déjà en cours")
++            return
++        }
++        _uiState.update { it.copy(isOperationBusy = true) }
+         viewModelScope.launch {
+             try {
+                 val dueMillis = if (saleType == SaleType.INSTALLMENT) {
+@@ -882,6 +887,8 @@
+             } catch (e: Exception) {
+                 CrashReporter.recordNonFatal("KasaViewModel", "createSale failed", e)
+                 onError(e.localizedMessage ?: "Sale blocked")
++            } finally {
++                _uiState.update { it.copy(isOperationBusy = false) }
+             }
+         }
+     }
+@@ -898,6 +905,11 @@
+             onError(strings.ownerOnlyActionNotice)
+             return
+         }
++        if (_uiState.value.isOperationBusy) {
++            onError("Opération déjà en cours")
++            return
++        }
++        _uiState.update { it.copy(isOperationBusy = true) }
+         viewModelScope.launch {
+             try {
+                 val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
+@@ -930,6 +942,8 @@
+                 val msg = e.localizedMessage ?: "Annulation impossible"
+                 showBanner(msg)
+                 onError(msg)
++            } finally {
++                _uiState.update { it.copy(isOperationBusy = false) }
+             }
+         }
+     }
+@@ -1038,6 +1052,11 @@
+         onSuccess: (InstallmentPaymentOutcome) -> Unit,
+         onError: (String) -> Unit
+     ) {
++        if (_uiState.value.isOperationBusy) {
++            onError("Opération déjà en cours")
++            return
++        }
++        _uiState.update { it.copy(isOperationBusy = true) }
+         viewModelScope.launch {
+             try {
+                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+@@ -1072,6 +1091,8 @@
+             } catch (e: Exception) {
+                 CrashReporter.recordNonFatal("KasaViewModel", "receiveInstallmentPayment failed", e)
+                 onError(e.localizedMessage ?: "Payment failed")
++            } finally {
++                _uiState.update { it.copy(isOperationBusy = false) }
+             }
+         }
+     }
+@@ -1147,29 +1168,35 @@
+             showBanner(strings.ownerOnlyActionNotice)
+             return
+         }
++        if (_uiState.value.isOperationBusy) return
++        _uiState.update { it.copy(isOperationBusy = true) }
+         viewModelScope.launch(Dispatchers.IO) {
+-            val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
+-                ?: "Propriétaire"
+-            val res = repository.paySupplierDebt(
+-                debtId = debtId,
+-                amount = amount,
+-                actorName = actor,
+-                note = note
+-            )
+-            res.fold(
+-                onSuccess = {
+-                    val isArabic = _uiState.value.language == AppLanguage.AR
+-                    _uiState.update {
+-                        it.copy(
+-                            greenToastMessage = if (isArabic) "تم تسجيل دفعة المورد بنجاح" else "Règlement fournisseur enregistré"
+-                        )
++            try {
++                val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
++                    ?: "Propriétaire"
++                val res = repository.paySupplierDebt(
++                    debtId = debtId,
++                    amount = amount,
++                    actorName = actor,
++                    note = note
++                )
++                res.fold(
++                    onSuccess = {
++                        val isArabic = _uiState.value.language == AppLanguage.AR
++                        _uiState.update {
++                            it.copy(
++                                greenToastMessage = if (isArabic) "تم تسجيل دفعة المورد بنجاح" else "Règlement fournisseur enregistré"
++                            )
++                        }
++                        scheduleBackgroundSync()
++                    },
++                    onFailure = { err ->
++                        showBanner(err.localizedMessage ?: "Erreur règlement fournisseur")
+                     }
+-                    scheduleBackgroundSync()
+-                },
+-                onFailure = { err ->
+-                    showBanner(err.localizedMessage ?: "Erreur règlement fournisseur")
+-                }
+-            )
++                )
++            } finally {
++                _uiState.update { it.copy(isOperationBusy = false) }
++            }
+         }
+     }
+ 
+@@ -1181,6 +1208,11 @@
+         onSuccess: () -> Unit = {},
+         onError: (String) -> Unit = {}
+     ) {
++        if (_uiState.value.isOperationBusy) {
++            onError("Opération déjà en cours")
++            return
++        }
++        _uiState.update { it.copy(isOperationBusy = true) }
+         viewModelScope.launch {
+             try {
+                 val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Caissier" }
+@@ -1219,6 +1251,8 @@
+                 val msg = e.localizedMessage ?: "Erreur change"
+                 showBanner(msg)
+                 onError(msg)
++            } finally {
++                _uiState.update { it.copy(isOperationBusy = false) }
+             }
+         }
+     }
+
+--- a/.github/workflows/main.yml
++++ b/.github/workflows/main.yml
+@@ -54,10 +54,37 @@
+         with:
+           gradle-version: '9.3.1'
+ 
+-      - name: Run Unit Tests and Build Debug APK
++      - name: Verify Gradle Dependencies
+         run: |
+           set -euo pipefail
+-          gradle testDebugUnitTest assembleDebug --no-daemon
++          gradle :app:dependencies --configuration releaseRuntimeClasspath --no-daemon > /dev/null
++
++      - name: Run Unit Tests, Android Lint, and Build Debug APK
++        run: |
++          set -euo pipefail
++          gradle testDebugUnitTest lintDebug assembleDebug --no-daemon
++
++      - name: Upload Unit Test Reports
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: KASA-NOVA-Unit-Test-Reports
++          path: |
++            app/build/reports/tests/
++            app/build/test-results/
++          if-no-files-found: warn
++          retention-days: 14
++
++      - name: Upload Android Lint Report
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: KASA-NOVA-Lint-Report
++          path: |
++            app/build/reports/lint-results-debug.html
++            app/build/reports/lint-results-debug.txt
++          if-no-files-found: warn
++          retention-days: 14
+ 
+       - name: Upload Debug APK
+         uses: actions/upload-artifact@v4
+@@ -79,7 +106,42 @@
+       - name: Checkout repository
+         uses: actions/checkout@v4
+ 
++      - name: Check Release Signing Secrets
++        id: check_secrets
++        env:
++          RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
++          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
++          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
++          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
++        run: |
++          set -euo pipefail
++
++          missing=()
++          for name in \
++            RELEASE_KEYSTORE_BASE64 \
++            RELEASE_KEYSTORE_PASSWORD \
++            RELEASE_KEY_ALIAS \
++            RELEASE_KEY_PASSWORD
++          do
++            if [ -z "${!name:-}" ]; then
++              missing+=("$name")
++            fi
++          done
++
++          if [ "${#missing[@]}" -gt 0 ]; then
++            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
++              echo "::error::Missing required release signing secret(s): ${missing[*]}"
++              exit 1
++            fi
++            echo "::notice::Release signing secrets not configured (${missing[*]}); skipping signed release build."
++            echo "secrets_ready=false" >> "$GITHUB_OUTPUT"
++            exit 0
++          fi
++
++          echo "secrets_ready=true" >> "$GITHUB_OUTPUT"
++
+       - name: Restore Firebase configuration
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         env:
+           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+         run: |
+@@ -93,42 +155,33 @@
+           test -s app/google-services.json
+ 
+       - name: Set up JDK 21
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         uses: actions/setup-java@v4
+         with:
+           java-version: '21'
+           distribution: temurin
+ 
+       - name: Setup Android SDK
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         uses: android-actions/setup-android@v3
+         with:
+           packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
+ 
+       - name: Setup Gradle
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         uses: gradle/actions/setup-gradle@v4
+         with:
+           gradle-version: '9.3.1'
+ 
+-      - name: Validate Release Signing Secrets
++      - name: Decode and Validate Release Keystore
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         env:
+-          RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
++          RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
+           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+         run: |
+           set -euo pipefail
+ 
+-          for name in \
+-            RELEASE_KEYSTORE_BASE64 \
+-            RELEASE_KEYSTORE_PASSWORD \
+-            RELEASE_KEY_ALIAS \
+-            RELEASE_KEY_PASSWORD
+-          do
+-            if [ -z "${!name:-}" ]; then
+-              echo "::error::Missing required secret: $name"
+-              exit 1
+-            fi
+-          done
+-
+           mkdir -p /tmp/kasa-release
+ 
+           printf '%s' "$RELEASE_KEYSTORE_BASE64" \
+@@ -142,10 +195,12 @@
+             -alias "$RELEASE_KEY_ALIAS"
+ 
+       - name: Build Signed Release AAB and APK
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         env:
+           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
++          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+         run: |
+           set -euo pipefail
+ 
+@@ -158,6 +213,7 @@
+             -Pandroid.injected.signing.key.password="$RELEASE_KEY_PASSWORD"
+ 
+       - name: Verify APK Signature
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         run: |
+           set -euo pipefail
+ 
+@@ -169,6 +225,7 @@
+             verify --verbose --print-certs "$APK"
+ 
+       - name: Verify Release AAB
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         run: |
+           set -euo pipefail
+ 
+@@ -179,6 +236,7 @@
+           jarsigner -verify -verbose -certs "$AAB"
+ 
+       - name: Upload Release Artifacts
++        if: steps.check_secrets.outputs.secrets_ready == 'true'
+         uses: actions/upload-artifact@v4
+         with:
+           name: KASA-NOVA-Release-Artifacts
+
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,67 @@
++# KASA NOVA — Kolwezi Operations & Accounting Suite
++
++[![KASA NOVA Android CI](https://github.com/munguanawaza-cloud/kasa-nova-/actions/workflows/main.yml/badge.svg)](https://github.com/munguanawaza-cloud/kasa-nova-/actions/workflows/main.yml)
++
++**Application ID:** `com.aistudio.kasanova.hmkgwz`  
++**Namespace:** `com.example`  
++**Repository:** [munguanawaza-cloud/kasa-nova-](https://github.com/munguanawaza-cloud/kasa-nova-)  
++**Firebase Project:** `kasa-nova-app` (Named Firestore DB: `ai-studio-android-kasaaias-f502b3ec-d875-422e-b840-3deca7513d2b`)
++
++---
++
++## Overview
++
++KASA NOVA is an offline-first Android application (Kotlin + Jetpack Compose + Material 3) built for retail, installment collections, dual-currency cash vault management (USD / CDF), inventory control, consented field fleet GPS tracking, and cloud sync in Kolwezi.
++
++### Core Capabilities
++- **Dual-Currency Accounting (USD & CDF):** Strictly isolated cash ledgers (`TransactionEntity`), atomic sales, installment schedules, 5% early-bird discount handling, net-cash cancellation refunds, FX currency exchanges, supplier debts, expenses, and shift cash reconciliations.
++- **Encrypted Offline Storage (Room v9 + SQLCipher 4.5.4):** Non-destructive Room schema migrations (`MIGRATION_1_2` .. `MIGRATION_8_9`), fail-closed `DbEncryption` & `DbSafety` protection, AndroidKeyStore-backed `EncryptedSharedPreferences`, and non-destructive backup/restore helpers.
++- **Zero-Trust Firebase Integration:** Google Sign-In via Credential Manager, shop-scoped Custom Claims RBAC (`owner` / `agent`), App Check (Play Integrity / Debug), WorkManager connected background sync (`KasaSyncWorker`), and Firestore security rules tested against the local emulator.
++- **Consented Field Fleet & Visit Tracking:** Real Android `FusedLocationProviderClient` foreground service (`FleetLocationService`), employee consent enforcement (`consentAcceptedAtMillis`), offline route point queuing with deduplication, customer visit check-in/out linked to sales/collections, and Google Maps fleet visualization (via `MAPS_API_KEY` manifest placeholder).
++
++---
++
++## Local Build & Verification
++
++### Prerequisites
++- JDK 21
++- Android SDK Platform 36 & Build-Tools `36.0.0`
++- Gradle 9.3.1
++- Node.js + Firebase CLI (for Firestore rules emulator tests)
++
++### Commands
++```bash
++# Run Android Lint & all Unit/Robolectric tests
++gradle :app:lintDebug :app:testDebugUnitTest
++
++# Build Debug APK
++gradle :app:assembleDebug
++
++# Run Firestore Security Rules unit tests against local emulator
++firebase emulators:exec --only firestore "node --test firestore.test.js"
++```
++
++---
++
++## GitHub Actions CI/CD & Secrets Setup
++
++Workflow file: `.github/workflows/main.yml`
++
++1. **`debug-ci`** (runs on `push`, `pull_request`, and `workflow_dispatch`):
++   - Verifies project structure & Firebase config (`GOOGLE_SERVICES_JSON` if `app/google-services.json` is not committed).
++   - Verifies Gradle dependency resolution.
++   - Runs `gradle testDebugUnitTest lintDebug assembleDebug --no-daemon`.
++   - Uploads Unit Test Reports, Android Lint Report, and Debug APK artifacts.
++
++2. **`release-ci`** (runs on `push` to `main` or `workflow_dispatch` after `debug-ci`):
++   - Checks for release signing secrets:
++     - `KEYSTORE_BASE64` (or `RELEASE_KEYSTORE_BASE64`)
++     - `RELEASE_KEYSTORE_PASSWORD`
++     - `RELEASE_KEY_ALIAS`
++     - `RELEASE_KEY_PASSWORD`
++   - Optional environment secrets:
++     - `GOOGLE_SERVICES_JSON`
++     - `MAPS_API_KEY`
++   - Builds signed `app-release.aab` & `app-release.apk`, verifies signatures with `apksigner` and `jarsigner`, and uploads `KASA-NOVA-Release-Artifacts`.
++
++> **Security Note:** Never commit release `.jks`/`.keystore` files, keystore passwords, or raw API keys into Git.
+
+--- /dev/null
++++ b/app/src/test/java/com/example/KasaPhase3ProductionAuditTest.kt
+@@ -0,0 +1,585 @@
++package com.example
++
++import android.app.Application
++import android.content.Context
++import android.content.SharedPreferences
++import androidx.room.Room
++import androidx.sqlite.db.SupportSQLiteDatabase
++import androidx.sqlite.db.SupportSQLiteOpenHelper
++import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
++import androidx.test.core.app.ApplicationProvider
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.work.Configuration
++import androidx.work.NetworkType
++import androidx.work.WorkInfo
++import androidx.work.WorkManager
++import androidx.work.testing.WorkManagerTestInitHelper
++import com.example.core.DbSafety
++import com.example.core.KasaPreferences
++import com.example.data.KasaOfflineRepository
++import com.example.data.OperationalMetricsStore
++import com.example.data.local.CurrencyCode
++import com.example.data.local.CustomerEntity
++import com.example.data.local.CustomerSource
++import com.example.data.local.DbEncryption
++import com.example.data.local.ExpenseCategory
++import com.example.data.local.KasaDatabase
++import com.example.data.local.PaymentChannel
++import com.example.data.local.ProductCategory
++import com.example.data.local.ProductEntity
++import com.example.data.local.SaleEntity
++import com.example.data.local.SaleType
++import com.example.data.local.SupplierDebtStatus
++import com.example.data.local.TransactionType
++import com.example.data.local.VisitOutcome
++import com.example.data.sync.FirebaseSyncManager
++import com.example.data.sync.KasaSyncScheduler
++import com.example.location.FleetAnalytics
++import com.example.utils.ReconciliationStatus
++import com.example.utils.TimeUtils
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.runBlocking
++import android.os.Looper
++import org.junit.After
++import org.junit.Assert.assertArrayEquals
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.Shadows
++import org.robolectric.annotation.Config
++import java.io.File
++
++@RunWith(AndroidJUnit4::class)
++@Config(sdk = [34])
++class KasaPhase3ProductionAuditTest {
++
++    private lateinit var context: Context
++    private lateinit var db: KasaDatabase
++    private lateinit var syncManager: FirebaseSyncManager
++    private lateinit var repository: KasaOfflineRepository
++
++    private val createdTempFiles = mutableListOf<File>()
++    private val createdDbNames = mutableListOf<String>()
++
++    @Before
++    fun setUp() {
++        context = ApplicationProvider.getApplicationContext<Application>()
++        KasaPreferences.setTestInstance(
++            context.getSharedPreferences("phase3_prefs_test", Context.MODE_PRIVATE).also {
++                it.edit().clear().commit()
++            }
++        )
++        KasaDatabase.resetForTest()
++        db = Room.inMemoryDatabaseBuilder(context, KasaDatabase::class.java)
++            .allowMainThreadQueries()
++            .build()
++        syncManager = FirebaseSyncManager(context, db)
++        repository = KasaOfflineRepository(db, syncManager)
++    }
++
++    @After
++    fun tearDown() {
++        db.close()
++        KasaDatabase.resetForTest()
++        KasaPreferences.setTestInstance(null)
++        createdDbNames.forEach { context.deleteDatabase(it) }
++        createdTempFiles.forEach { it.delete() }
++        val mainDbFile = context.getDatabasePath(KasaDatabase.DB_NAME)
++        listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
++            File(mainDbFile.path + suffix).delete()
++        }
++    }
++
++    @Test
++    fun phase3_encryptionAndSafety_failClosedWhenDbExists_andKeepPrefsIsolated() {
++        // 1. Fresh install key generation & repeatability
++        val securePrefs: SharedPreferences = context
++            .getSharedPreferences("phase3_db_encryption_fresh", Context.MODE_PRIVATE)
++            .also { it.edit().clear().commit() }
++        val firstKey = DbEncryption.resolvePassphraseForTest(
++            hasExistingDb = false,
++            prefsProvider = { securePrefs }
++        )
++        val secondKey = DbEncryption.resolvePassphraseForTest(
++            hasExistingDb = false,
++            prefsProvider = { securePrefs }
++        )
++        assertEquals(64, firstKey.size)
++        assertArrayEquals(firstKey, secondKey)
++
++        // 2. Existing DB + Keystore failure -> fail closed, cleaner MUST NOT run
++        var cleanerInvoked = false
++        try {
++            DbEncryption.resolvePassphraseForTest(
++                hasExistingDb = true,
++                prefsProvider = { throw SecurityException("Simulated Keystore failure") },
++                prefsCleaner = { cleanerInvoked = true }
++            )
++            fail("Expected IllegalStateException when DB exists and Keystore fails")
++        } catch (expected: IllegalStateException) {
++            assertFalse(cleanerInvoked)
++            assertTrue(expected.message!!.contains("refusing destructive reset"))
++        }
++
++        // 3. Existing DB + missing passphrase -> fail closed, NEVER generate replacement key
++        val emptyPrefs = context
++            .getSharedPreferences("phase3_db_encryption_empty", Context.MODE_PRIVATE)
++            .also { it.edit().clear().commit() }
++        try {
++            DbEncryption.resolvePassphraseForTest(
++                hasExistingDb = true,
++                prefsProvider = { emptyPrefs }
++            )
++            fail("Expected IllegalStateException when DB exists and passphrase is missing")
++        } catch (expected: IllegalStateException) {
++            assertTrue(expected.message!!.contains("refusing to generate a replacement key"))
++        }
++
++        // 4. DbSafety also fails closed when main DB WAL/DB artifact exists on disk without passphrase
++        val walFile = File(context.getDatabasePath(KasaDatabase.DB_NAME).path + "-wal")
++        walFile.parentFile?.mkdirs()
++        walFile.writeText("simulated-wal-bytes")
++        createdTempFiles += walFile
++        assertTrue(DbSafety.hasDatabaseArtifacts(context))
++        try {
++            DbSafety.getPassphraseHex(context)
++            fail("Expected DbSafety.getPassphraseHex to refuse key generation when DB artifacts exist")
++        } catch (expected: IllegalStateException) {
++            assertTrue(expected.message!!.contains("refusing key regeneration"))
++        }
++
++        // 5. KasaPreferences.reset must NOT touch DbEncryption's separate passphrase prefs
++        securePrefs.edit().putString("sentinel", "keep_me").commit()
++        KasaPreferences.reset(context)
++        assertEquals("keep_me", securePrefs.getString("sentinel", null))
++    }
++
++    @Test
++    fun phase3_databaseBackupAndRestore_roundtripPreservesBusinessRecords() = runBlocking {
++        val dbName = "kasa_phase3_backup_restore.db"
++        createdDbNames += dbName
++        context.deleteDatabase(dbName)
++
++        val fileDb = Room.databaseBuilder(context, KasaDatabase::class.java, dbName)
++            .addMigrations(*KasaDatabase.ALL_MIGRATIONS)
++            .allowMainThreadQueries()
++            .build()
++        val repo = KasaOfflineRepository(fileDb, FirebaseSyncManager(context, fileDb))
++        val custId = repo.saveCustomer(
++            CustomerEntity(name = "Client Sauvegarde", phone = "+243990001234", address = "Manika, Kolwezi")
++        )
++        val prodId = repo.saveProduct(
++            ProductEntity(
++                name = "Friteuse Sans Huile",
++                category = ProductCategory.CUISINE,
++                costUsd = 40.0,
++                costCdf = 112_000.0,
++                priceUsd = 65.0,
++                priceCdf = 182_000.0,
++                stockQuantity = 8
++            )
++        )
++        val sale = repo.createSale(
++            customer = fileDb.customerDao().getById(custId)!!,
++            product = fileDb.productDao().getById(prodId)!!,
++            quantity = 2,
++            saleType = SaleType.CASH,
++            currency = CurrencyCode.USD,
++            paidAmountInput = 130.0
++        ).getOrThrow()
++        fileDb.close()
++
++        val backupFile = File(context.filesDir, "phase3_backup_test.bak")
++        createdTempFiles += backupFile
++        val copied = DbSafety.createBackupCopy(context, dbName = dbName, backupFile = backupFile)
++        assertTrue(copied.exists() && copied.length() > 0L)
++
++        // Simulate data corruption / loss on primary DB path, then restore from backup
++        context.getDatabasePath(dbName).writeText("corrupted")
++        assertTrue(DbSafety.restoreFromBackup(context, backupFile = copied, dbName = dbName))
++
++        val restoredDb = Room.databaseBuilder(context, KasaDatabase::class.java, dbName)
++            .addMigrations(*KasaDatabase.ALL_MIGRATIONS)
++            .allowMainThreadQueries()
++            .build()
++        try {
++            val restoredSales = restoredDb.saleDao().getAllNow()
++            assertEquals(1, restoredSales.size)
++            assertEquals(sale.remoteId, restoredSales.single().remoteId)
++            assertEquals(130.0, restoredSales.single().totalPrice, 0.001)
++            assertEquals(6, restoredDb.productDao().getById(prodId)!!.stockQuantity)
++            assertEquals(130.0, restoredDb.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++        } finally {
++            restoredDb.close()
++        }
++    }
++
++    @Test
++    fun phase3_accounting_idempotency_validation_andEarlyBirdCancellationRefundAccuracy() = runBlocking {
++        val custId = repository.saveCustomer(
++            CustomerEntity(name = "Client Comptable", phone = "+243991112233", address = "Dilala, Kolwezi")
++        )
++        val zeroProdId = repository.saveProduct(
++            ProductEntity(
++                name = "Produit Prix Zéro",
++                category = ProductCategory.MAISON,
++                costUsd = 0.0,
++                costCdf = 0.0,
++                priceUsd = 0.0,
++                priceCdf = 0.0,
++                stockQuantity = 10
++            )
++        )
++        val validProdId = repository.saveProduct(
++            ProductEntity(
++                name = "Batmixeur Pro",
++                category = ProductCategory.CUISINE,
++                costUsd = 30.0,
++                costCdf = 84_000.0,
++                priceUsd = 50.0,
++                priceCdf = 140_000.0,
++                installmentPriceUsd = 50.0,
++                installmentPriceCdf = 140_000.0,
++                stockQuantity = 10
++            )
++        )
++        val customer = db.customerDao().getById(custId)!!
++        val zeroProd = db.productDao().getById(zeroProdId)!!
++        val validProd = db.productDao().getById(validProdId)!!
++
++        // Reject zero-price & NaN sales
++        val zeroSale = repository.createSale(customer, zeroProd, 1, SaleType.CASH, CurrencyCode.USD, 0.0)
++        assertTrue(zeroSale.isFailure)
++        val nanSale = repository.createSale(customer, validProd, 1, SaleType.INSTALLMENT, CurrencyCode.USD, Double.NaN)
++        assertTrue(nanSale.isFailure)
++
++        // Idempotent atomic sale recording with same remoteId does NOT double-deduct stock or double-credit cash
++        val idempotentSale = SaleEntity(
++            customerId = customer.id,
++            productId = validProd.id,
++            customerName = customer.name,
++            productName = validProd.name,
++            customerSource = CustomerSource.WHATSAPP,
++            type = SaleType.CASH,
++            quantity = 2,
++            totalPrice = 100.0,
++            profitAmount = 40.0,
++            currency = CurrencyCode.USD,
++            paidAmount = 100.0,
++            remainingAmount = 0.0,
++            createdAt = TimeUtils.nowMillis(),
++            dayKey = TimeUtils.todayKey(),
++            remoteId = "sale_idem_001"
++        )
++        val id1 = db.saleDao().recordSaleFullAtomic(
++            sale = idempotentSale,
++            productDao = db.productDao(),
++            paymentDao = db.paymentDao(),
++            customerDao = db.customerDao(),
++            stockMovementDao = db.stockMovementDao(),
++            scheduleDao = db.installmentScheduleDao(),
++            transactionDao = db.transactionDao(),
++            loyaltyPointsAwarded = 10,
++            dayKey = idempotentSale.dayKey,
++            schedules = emptyList()
++        )
++        val id2 = db.saleDao().recordSaleFullAtomic(
++            sale = idempotentSale,
++            productDao = db.productDao(),
++            paymentDao = db.paymentDao(),
++            customerDao = db.customerDao(),
++            stockMovementDao = db.stockMovementDao(),
++            scheduleDao = db.installmentScheduleDao(),
++            transactionDao = db.transactionDao(),
++            loyaltyPointsAwarded = 10,
++            dayKey = idempotentSale.dayKey,
++            schedules = emptyList()
++        )
++        assertEquals(id1, id2)
++        assertEquals(8, db.productDao().getById(validProd.id)!!.stockQuantity)
++        assertEquals(100.0, db.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++
++        // Installment sale with Early-Bird 5% discount -> cancelling refunds ONLY net cash actually collected!
++        val dueSoon = TimeUtils.defaultDueDateMillis(daysAhead = 14) // within 30d => Early Bird eligible
++        val instSale = repository.createSale(
++            customer = customer,
++            product = db.productDao().getById(validProd.id)!!,
++            quantity = 2, // 2 x 50 = 100 USD
++            saleType = SaleType.INSTALLMENT,
++            currency = CurrencyCode.USD,
++            paidAmountInput = 40.0, // initial deposit = 40 USD, remaining = 60 USD
++            dueDateMillis = dueSoon,
++            installmentCount = 2
++        ).getOrThrow()
++        assertEquals(6, db.productDao().getById(validProd.id)!!.stockQuantity)
++
++        // Collect 60 USD balance -> 5% discount = 3 USD, net cash collected = 57 USD
++        val outcome = repository.receiveInstallmentPayment(instSale, 60.0, PaymentChannel.CASH_USD).getOrThrow()
++        assertTrue(outcome.earlyBirdApplied)
++        assertEquals(3.0, outcome.discountApplied, 0.001)
++        assertEquals(57.0, outcome.netCashPaid, 0.001)
++        assertEquals(0.0, outcome.updatedSale.remainingAmount, 0.001)
++
++        // Total cash before cancellation: 100 (first sale) + 40 (deposit) + 57 (early-bird payoff) = 197 USD
++        assertEquals(197.0, db.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++
++        // Cancel the installment sale -> must refund 97.0 (NOT 100.0), leaving exact 100.0 USD in vault!
++        val cancelled = repository.cancelSaleWithRestock(instSale.id, "Retour client test").getOrThrow()
++        assertTrue(cancelled.isCancelled)
++        assertEquals(8, db.productDao().getById(validProd.id)!!.stockQuantity)
++        assertEquals(100.0, db.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++        assertEquals(0.0, db.transactionDao().getCashBalanceCDF().first() ?: 0.0, 0.001)
++    }
++
++    @Test
++    fun phase3_currencyExchange_expensesValidation_andSupplierDebtAtomicity() = runBlocking {
++        // Expense validation rejects invalid input
++        var expenseRejected = false
++        try {
++            repository.addExpense("   ", 10.0, CurrencyCode.USD)
++        } catch (_: IllegalArgumentException) {
++            expenseRejected = true
++        }
++        assertTrue(expenseRejected)
++
++        var badCurrencyRejected = false
++        try {
++            repository.addExpense("Test", 10.0, "EUR")
++        } catch (_: IllegalArgumentException) {
++            badCurrencyRejected = true
++        }
++        assertTrue(badCurrencyRejected)
++
++        // Currency exchange USD -> CDF atomically decrements USD and credits CDF
++        val fxResult = repository.recordCurrencyExchange(
++            fromCurrency = CurrencyCode.USD,
++            fromAmount = 50.0,
++            rate = 2850.0,
++            actorName = "Caissier",
++            note = "Approvisionnement CDF"
++        )
++        assertTrue(fxResult.isSuccess)
++        assertEquals(142_500.0, fxResult.getOrThrow().toAmount, 0.01)
++        assertEquals(-50.0, db.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++        assertEquals(142_500.0, db.transactionDao().getCashBalanceCDF().first() ?: 0.0, 0.01)
++
++        // NaN rate rejected
++        assertTrue(repository.recordCurrencyExchange(CurrencyCode.USD, 10.0, Double.NaN).isFailure)
++
++        // Supplier debt settlement
++        val debt = repository.saveSupplierDebt("Fournisseur K", "+243990009999", "Lot A", CurrencyCode.CDF, 100_000.0).getOrThrow()
++        assertTrue(repository.paySupplierDebt(debt.id, Double.NaN).isFailure)
++        val settled = repository.paySupplierDebt(debt.id, 100_000.0).getOrThrow()
++        assertEquals(SupplierDebtStatus.PAID, settled.status)
++        assertEquals(42_500.0, db.transactionDao().getCashBalanceCDF().first() ?: 0.0, 0.01)
++        assertEquals(-50.0, db.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++    }
++
++    @Test
++    fun phase3_migration_v5_to_v9_preservesExistingDataNonDestructively() = runBlocking {
++        val dbName = "kasa_phase3_migration_v5_v9.db"
++        createdDbNames += dbName
++        context.deleteDatabase(dbName)
++
++        val v5Helper = FrameworkSQLiteOpenHelperFactory().create(
++            SupportSQLiteOpenHelper.Configuration.builder(context)
++                .name(dbName)
++                .callback(object : SupportSQLiteOpenHelper.Callback(5) {
++                    override fun onCreate(db: SupportSQLiteDatabase) {
++                        db.execSQL("CREATE TABLE IF NOT EXISTS `customers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `phone` TEXT NOT NULL, `address` TEXT NOT NULL)")
++                        db.execSQL("CREATE TABLE IF NOT EXISTS `products` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `stock_quantity` INTEGER NOT NULL)")
++                        db.execSQL("CREATE TABLE IF NOT EXISTS `sales` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `customer_id` INTEGER NOT NULL, `product_id` INTEGER NOT NULL, `type` TEXT NOT NULL, `total_price` REAL NOT NULL, `currency` TEXT NOT NULL, `paid_amount` REAL NOT NULL, `remaining_amount` REAL NOT NULL, `created_at` INTEGER NOT NULL)")
++                        db.execSQL("CREATE TABLE IF NOT EXISTS `payments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` INTEGER NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `payment_date` INTEGER NOT NULL)")
++                        db.execSQL("CREATE TABLE IF NOT EXISTS `expenses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `expense_date` INTEGER NOT NULL)")
++                    }
++
++                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
++                })
++                .build()
++        )
++        v5Helper.writableDatabase.apply {
++            execSQL("INSERT INTO customers (id, name, phone, address) VALUES (1, 'Legacy Client', '+243990000001', 'Manika, Kolwezi')")
++            execSQL("INSERT INTO products (id, name, stock_quantity) VALUES (1, 'Legacy Mixeur', 4)")
++            execSQL("INSERT INTO sales (id, customer_id, product_id, type, total_price, currency, paid_amount, remaining_amount, created_at) VALUES (1, 1, 1, 'INSTALLMENT', 80.0, 'USD', 30.0, 50.0, 1700000000000)")
++            execSQL("INSERT INTO payments (id, sale_id, amount, currency, payment_date) VALUES (1, 1, 30.0, 'USD', 1700000000000)")
++            execSQL("INSERT INTO expenses (id, title, amount, currency, expense_date) VALUES (1, 'Legacy Fuel', 5.0, 'USD', 1700000000000)")
++        }
++        v5Helper.close()
++
++        val migrated = Room.databaseBuilder(context, KasaDatabase::class.java, dbName)
++            .addMigrations(*KasaDatabase.ALL_MIGRATIONS)
++            .allowMainThreadQueries()
++            .build()
++        try {
++            val cust = migrated.customerDao().getById(1L)
++            val prod = migrated.productDao().getById(1L)
++            val sale = migrated.saleDao().getById(1L)
++            val payments = migrated.paymentDao().getForSaleNow(1L)
++            val expenses = migrated.expenseDao().getAllNow()
++
++            assertNotNull(cust)
++            assertEquals("Legacy Client", cust!!.name)
++            assertNotNull(prod)
++            assertEquals(4, prod!!.stockQuantity)
++            assertNotNull(sale)
++            assertEquals(50.0, sale!!.remainingAmount, 0.001)
++            assertEquals(1, payments.size)
++            assertEquals(1, expenses.size)
++            // v9 tables initialized cleanly
++            assertTrue(migrated.fleetTripDao().getAllNow().isEmpty())
++            assertTrue(migrated.supplierDebtDao().getAllNow().isEmpty())
++        } finally {
++            migrated.close()
++        }
++    }
++
++    @Test
++    fun phase3_endToEndJourney_offlineOps_fleetTracking_syncScheduling_andReopenRecovery() = runBlocking {
++        val dbName = "kasa_phase3_e2e_journey.db"
++        createdDbNames += dbName
++        context.deleteDatabase(dbName)
++
++        var fileDb = Room.databaseBuilder(context, KasaDatabase::class.java, dbName)
++            .addMigrations(*KasaDatabase.ALL_MIGRATIONS)
++            .allowMainThreadQueries()
++            .build()
++        var repo = KasaOfflineRepository(fileDb, FirebaseSyncManager(context, fileDb))
++
++        // 1. Setup Fleet & Start Shift
++        repo.ensureDefaultFleetVehicles()
++        val vehicle = fileDb.vehicleDao().getAllNow().first()
++        val ops = OperationalMetricsStore(context)
++        val cId = repo.saveCustomer(
++            CustomerEntity(
++                name = "Dépôt Musompo",
++                phone = "+243992223344",
++                address = "Musompo, Kolwezi",
++                gpsLat = -10.7310,
++                gpsLng = 25.4480
++            )
++        )
++        val pId = repo.saveProduct(
++            ProductEntity(
++                name = "Casserole Inox 12 Pcs",
++                category = ProductCategory.CUISINE,
++                costUsd = 40.0,
++                costCdf = 112_000.0,
++                priceUsd = 65.0,
++                priceCdf = 182_000.0,
++                installmentPriceUsd = 70.0,
++                installmentPriceCdf = 196_000.0,
++                stockQuantity = 10
++            )
++        )
++        val customer = fileDb.customerDao().getById(cId)!!
++        val product = fileDb.productDao().getById(pId)!!
++
++        // 2. Start consented GPS trip & customer visit
++        val trip = repo.startConsentedTrip(
++            userId = "agent_kolwezi",
++            userName = "Agent Kolwezi",
++            vehicleId = vehicle.id,
++            consentAcceptedAtMillis = TimeUtils.nowMillis(),
++            initialLat = -10.7167,
++            initialLng = 25.4667
++        ).getOrThrow()
++        assertEquals(1, trip.routePointCount)
++
++        val visit = repo.checkInCustomerVisit(
++            customer = customer,
++            userId = "agent_kolwezi",
++            userName = "Agent Kolwezi",
++            lat = -10.7310,
++            lng = 25.4480
++        ).getOrThrow()
++
++        // 3. Sale + Installment Collection + Expense during visit
++        val sale = repo.createSale(
++            customer = customer,
++            product = product,
++            quantity = 1,
++            saleType = SaleType.INSTALLMENT,
++            currency = CurrencyCode.USD,
++            paidAmountInput = 30.0,
++            dueDateMillis = TimeUtils.defaultDueDateMillis(daysAhead = 2) // <5d -> no early bird discount
++        ).getOrThrow()
++        repo.receiveInstallmentPayment(sale, 20.0, PaymentChannel.CASH_USD).getOrThrow()
++        repo.addExpense("Carburant Moto", 5.0, CurrencyCode.USD, ExpenseCategory.FUEL)
++
++        val closedVisit = repo.checkOutCustomerVisit(
++            visitId = visit.id,
++            lat = -10.7311,
++            lng = 25.4481,
++            outcome = VisitOutcome.SALE,
++            note = "Acompte 30 + recouvrement 20 USD"
++        ).getOrThrow()
++        assertEquals(VisitOutcome.SALE, closedVisit.outcome)
++
++        val stoppedTrip = repo.stopActiveTrip().getOrThrow()!!
++        assertNotNull(stoppedTrip.endMillis)
++
++        // 4. Verify WorkManager connected sync schedule is queued for when connectivity returns
++        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
++        val wm = WorkManager.getInstance(context)
++        KasaSyncScheduler.enqueueImmediateSync(context)
++        val workInfos = wm.getWorkInfosForUniqueWork(KasaSyncScheduler.UNIQUE_IMMEDIATE_SYNC).get()
++        assertEquals(1, workInfos.size)
++        assertEquals(WorkInfo.State.ENQUEUED, workInfos.first().state)
++        assertEquals(NetworkType.CONNECTED, workInfos.first().constraints.requiredNetworkType)
++        KasaSyncScheduler.cancelAllSyncWork(context)
++        Shadows.shadowOf(Looper.getMainLooper()).idle()
++
++        // 5. Evaluate Cash Reconciliation (expected = 30 + 20 - 5 = 45 USD) & persist in fileDb + OperationalMetricsStore
++        val expectedUsd = fileDb.transactionDao().getCashBalanceUSD().first() ?: 0.0
++        assertEquals(45.0, expectedUsd, 0.001)
++        val recon = ops.saveReconciliation(
++            userName = "Agent Kolwezi",
++            expectedUsd = expectedUsd,
++            actualUsd = 45.0,
++            expectedCdf = 0.0,
++            actualCdf = 0.0
++        )
++        assertEquals(ReconciliationStatus.MATCHED, recon.status)
++        fileDb.cashReconciliationDao().insert(
++            com.example.data.local.CashReconciliationEntity(
++                dateKey = recon.dateKey,
++                userName = recon.userName,
++                expectedUsd = recon.expectedUsd,
++                actualUsd = recon.actualUsd,
++                expectedCdf = recon.expectedCdf,
++                actualCdf = recon.actualCdf,
++                differenceUsd = recon.differenceUsd,
++                differenceCdf = recon.differenceCdf,
++                status = recon.status.name,
++                createdAt = recon.createdAt,
++                isSynced = false,
++                remoteId = "recon_phase3_e2e_1"
++            )
++        )
++
++        // 6. Close and reopen database -> all offline ledgers, trips, visits, stock & vault persist cleanly
++        fileDb.close()
++        fileDb = Room.databaseBuilder(context, KasaDatabase::class.java, dbName)
++            .addMigrations(*KasaDatabase.ALL_MIGRATIONS)
++            .allowMainThreadQueries()
++            .build()
++        try {
++            assertEquals(45.0, fileDb.transactionDao().getCashBalanceUSD().first() ?: 0.0, 0.001)
++            assertEquals(9, fileDb.productDao().getById(pId)!!.stockQuantity)
++            assertEquals(1, fileDb.fleetTripDao().getAllNow().size)
++            assertEquals(1, fileDb.customerVisitDao().observeAll().first().size)
++            assertEquals(2, fileDb.paymentDao().getAllNow().size)
++            assertEquals(1, fileDb.expenseDao().getAllNow().size)
++            assertEquals(1, fileDb.cashReconciliationDao().getAllNow().size)
++            assertTrue(FleetAnalytics.isValidCoordinate(stoppedTrip.lastLat, stoppedTrip.lastLng))
++            assertTrue(fileDb.saleDao().getUnsynced().isNotEmpty())
++        } finally {
++            fileDb.close()
++        }
++    }
++}

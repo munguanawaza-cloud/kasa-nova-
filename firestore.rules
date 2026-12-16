@@ -39,6 +39,28 @@ service cloud.firestore {
         allow write: if false; // Role and custom claims are assigned only via Admin SDK / Cloud Functions
       }
 
+      // Waiting List & Access Requests: requester reads/submits only own PENDING doc; Owner manages shop queue
+      match /access_requests/{targetUid} {
+        allow read: if isOwner(shopId) || (isAuthenticated() && request.auth.uid == targetUid);
+        allow create, update: if isOwner(shopId) || (
+          isAuthenticated()
+          && request.auth.uid == targetUid
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.shopId == shopId
+          && request.resource.data.status == 'PENDING'
+          && request.resource.data.requestedRole in ['agent', 'owner']
+          && request.resource.data.fullName is string
+          && request.resource.data.fullName.size() >= 2
+          && request.resource.data.fullName.size() <= 100
+          && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 200))
+          && !('assignedRole' in request.resource.data)
+          && !('resolvedBy' in request.resource.data)
+          && !('resolvedAt' in request.resource.data)
+        );
+        allow delete: if isOwner(shopId);
+      }
+
       // Explicit block for customers
       match /customers/{customerId} {
         allow read: if isShopMember(shopId);
@@ -119,6 +141,44 @@ service cloud.firestore {
           && (!('currency' in request.resource.data) || request.resource.data.currency in ['USD', 'CDF']);
         allow update: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid);
         allow delete: if isOwner(shopId); // Agents NEVER delete installments
+      }
+
+      // Invoice-linked Installment Schedules: strictly require linked saleId > 0 and customerId > 0, no client deletes, agent cannot alter dueDate or amountDue
+      match /installment_schedules/{scheduleId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.saleId is number && request.resource.data.saleId > 0
+          && request.resource.data.customerId is number && request.resource.data.customerId > 0
+          && request.resource.data.amountDue is number && request.resource.data.amountDue > 0
+          && request.resource.data.currency in ['USD', 'CDF'];
+        allow update: if isOwner(shopId) || (
+          isAgent(shopId)
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.amountDue == resource.data.amountDue
+          && request.resource.data.dueDate == resource.data.dueDate
+          && request.resource.data.originalDueDate == resource.data.originalDueDate
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amountPaid', 'status', 'paidAt', 'updatedAt', 'updatedAtMillis'])
+        );
+        allow delete: if false; // Financial schedule records are immutable against deletion
+      }
+
+      // Automated & Manual WhatsApp Reminders linked to invoices and schedules
+      match /installment_reminders/{reminderId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.saleId is number && request.resource.data.saleId > 0
+          && request.resource.data.dedupKey is string && request.resource.data.dedupKey.size() > 0
+          && request.resource.data.currency in ['USD', 'CDF'];
+        allow update: if isOwner(shopId) || (
+          isAgent(shopId)
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.dedupKey == resource.data.dedupKey
+        );
+        allow delete: if false; // Reminder audit trail cannot be deleted by clients
       }
 
       // Leads: agents read/create/update only docs where userId == request.auth.uid, never delete; owner full access

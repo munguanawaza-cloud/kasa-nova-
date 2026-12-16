@@ -1,10 +1,13 @@
 package com.example.data.local
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.core.CrashReporter
+import com.example.core.DbSafety
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SupportFactory
 import java.security.SecureRandom
@@ -27,14 +30,27 @@ object DbEncryption {
 
     @Synchronized
     private fun getOrCreatePassphrase(context: Context): ByteArray {
-        val dbFile = context.getDatabasePath(KasaDatabase.DB_NAME)
+        val hasExistingDb = DbSafety.hasDatabaseArtifacts(context, KasaDatabase.DB_NAME)
+        return resolvePassphraseForTest(
+            hasExistingDb = hasExistingDb,
+            prefsProvider = { createEncryptedPrefs(context) },
+            prefsCleaner = { runCatching { context.deleteSharedPreferences(PREFS_NAME) } }
+        )
+    }
+
+    @VisibleForTesting
+    internal fun resolvePassphraseForTest(
+        hasExistingDb: Boolean,
+        prefsProvider: () -> SharedPreferences,
+        prefsCleaner: () -> Unit = {}
+    ): ByteArray {
         val sharedPreferences = try {
-            createEncryptedPrefs(context)
+            prefsProvider()
         } catch (e: Exception) {
             CrashReporter.recordNonFatal(TAG, "EncryptedSharedPreferences initialization failed", e)
-            if (!dbFile.exists()) {
-                runCatching { context.deleteSharedPreferences(PREFS_NAME) }
-                createEncryptedPrefs(context)
+            if (!hasExistingDb) {
+                prefsCleaner()
+                prefsProvider()
             } else {
                 throw IllegalStateException("Keystore inaccessible while encrypted database exists; refusing destructive reset", e)
             }
@@ -43,8 +59,9 @@ object DbEncryption {
         var passphraseString = sharedPreferences.getString(KEY_PASSPHRASE, null)
 
         if (passphraseString.isNullOrBlank()) {
-            if (dbFile.exists() && dbFile.length() > 0L) {
+            if (hasExistingDb) {
                 CrashReporter.recordNonFatal(TAG, "Missing DB passphrase for existing encrypted database file")
+                throw IllegalStateException("KASA database files exist but the SQLCipher key is missing; refusing to generate a replacement key.")
             }
             val random = SecureRandom()
             val bytes = ByteArray(32)

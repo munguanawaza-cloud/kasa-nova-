@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.data.local.AuditLogEntity
 import com.example.data.local.ChatEntity
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CurrencyExchangeEntity
@@ -15,6 +16,7 @@ import com.example.data.local.FleetTripStatus
 import com.example.data.local.FleetVehicleEntity
 import com.example.data.local.FleetVehicleStatus
 import com.example.data.local.GpsRoutePointEntity
+import com.example.data.local.InstallmentReminderEntity
 import com.example.data.local.InstallmentScheduleEntity
 import com.example.data.local.KasaDatabase
 import com.example.data.local.PaymentChannel
@@ -31,10 +33,18 @@ import com.example.data.local.SyncStatus
 import com.example.data.local.VisitOutcome
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
+import com.example.data.sync.AccessRequestRecord
 import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
 import com.example.data.sync.SyncReport
+import com.example.domain.InstallmentEngine
+import com.example.domain.ReminderScanSummary
+import com.example.domain.RescheduleOutcome
+import com.example.domain.WhatsAppApiStatus
+import com.example.domain.WhatsAppDispatchResult
+import com.example.domain.WhatsAppGateway
+import com.example.domain.WhatsAppReminderEngine
 import com.example.utils.OperationalAnalytics
 import com.example.utils.TimeUtils
 import kotlinx.coroutines.flow.Flow
@@ -44,19 +54,48 @@ import kotlin.math.abs
 private fun newOutboxRemoteId(prefix: String): String =
     "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
+private class DisconnectedWhatsAppGateway : WhatsAppGateway {
+    override suspend fun verifyIntegrationStatus(): WhatsAppApiStatus = WhatsAppApiStatus(
+        accountConnected = false,
+        authenticated = false,
+        phoneNumberVerified = false,
+        messagingPermissionActive = false,
+        approvedTemplatesVerified = false,
+        lastDeliveryVerified = false,
+        statusDetail = "Non connecté : passerelle WhatsApp Cloud API non configurée. Mode manuel actif.",
+        checkedAtMillis = TimeUtils.nowMillis()
+    )
+
+    override suspend fun sendTemplateOrTextMessage(
+        phoneDigits: String,
+        templateName: String,
+        messageFr: String,
+        metadata: Map<String, String>
+    ): WhatsAppDispatchResult = WhatsAppDispatchResult.Failure(
+        reason = "API WhatsApp Business non connectée",
+        incompleteIntegration = true
+    )
+}
+
 data class InstallmentPaymentOutcome(
     val updatedSale: SaleEntity,
     val netCashPaid: Double,
     val discountApplied: Double,
     val earlyBirdApplied: Boolean,
     val loyaltyPointsAwarded: Int,
-    val createdPayment: PaymentEntity? = null
+    val createdPayment: PaymentEntity? = null,
+    val generatedReceiptReminder: InstallmentReminderEntity? = null
 )
 
 class KasaOfflineRepository(
     private val localDb: KasaDatabase,
-    private val syncManager: FirebaseSyncManager
+    private val syncManager: FirebaseSyncManager,
+    private val whatsAppGateway: WhatsAppGateway? = null
 ) {
+    private val reminderEngine: WhatsAppReminderEngine by lazy {
+        WhatsAppReminderEngine(localDb, whatsAppGateway ?: DisconnectedWhatsAppGateway())
+    }
+
     fun observeCustomers(): Flow<List<CustomerEntity>> = localDb.customerDao().observeAll()
     suspend fun getPotentialLeads(): List<CustomerEntity> = localDb.customerDao().getPotentialLeads()
     fun observeProducts(): Flow<List<ProductEntity>> = localDb.productDao().observeAll()
@@ -71,6 +110,10 @@ class KasaOfflineRepository(
         localDb.installmentScheduleDao().observeAll()
     fun observeInstallmentSchedulesForSale(saleId: Long): Flow<List<InstallmentScheduleEntity>> =
         localDb.installmentScheduleDao().observeForSale(saleId)
+    fun observeInstallmentReminders(): Flow<List<InstallmentReminderEntity>> =
+        localDb.installmentReminderDao().observeAll()
+    fun observeAuditLogs(): Flow<List<AuditLogEntity>> =
+        localDb.auditLogDao().observeAll()
     fun observeCurrencyExchanges(): Flow<List<CurrencyExchangeEntity>> =
         localDb.currencyExchangeDao().observeAll()
     fun observeSupplierDebts(): Flow<List<SupplierDebtEntity>> =
@@ -89,6 +132,41 @@ class KasaOfflineRepository(
     fun observeLocalChatMessages(): Flow<List<ChatEntity>> = localDb.chatDao().observeAll()
     fun observeLiveRemoteVehicles(): Flow<List<FleetVehicleEntity>> = syncManager.observeLiveVehicles()
     fun observeLiveRemoteTrips(isOwner: Boolean): Flow<List<FleetTripEntity>> = syncManager.observeLiveActiveTrips(isOwner)
+    fun observeShopAccessRequests(): Flow<List<AccessRequestRecord>> = syncManager.observeShopAccessRequests()
+
+    fun getSavedPendingShopId(uid: String): String = syncManager.getSavedPendingShopId(uid)
+
+    suspend fun fetchMyAccessRequest(shopId: String): AccessRequestRecord? =
+        syncManager.fetchMyAccessRequest(shopId)
+
+    suspend fun submitAccessRequest(
+        shopId: String,
+        fullName: String,
+        phone: String,
+        requestedRole: String,
+        note: String
+    ): Result<AccessRequestRecord> = syncManager.submitAccessRequest(
+        shopId = shopId,
+        fullName = fullName,
+        phone = phone,
+        requestedRole = requestedRole,
+        note = note
+    )
+
+    suspend fun resolveAccessRequest(
+        targetUid: String,
+        decision: String,
+        assignedRole: String,
+        reason: String
+    ): Result<Unit> = syncManager.resolveAccessRequest(
+        targetUid = targetUid,
+        decision = decision,
+        assignedRole = assignedRole,
+        reason = reason
+    )
+
+    suspend fun assignUserRoleDirect(targetUid: String, role: String): Result<Unit> =
+        syncManager.assignUserRoleDirect(targetUid, role)
 
     fun isOnline(): Boolean = syncManager.isOnline()
     fun isFirebaseAvailable(): Boolean = syncManager.isFirebaseAvailable()
@@ -264,9 +342,12 @@ class KasaOfflineRepository(
         dueDateMillis: Long = TimeUtils.defaultDueDateMillis(),
         signaturePath: String = "",
         isGiveawayEntry: Boolean = false,
-        installmentCount: Int = 1
+        installmentCount: Int = 1,
+        firstDueDateMillis: Long? = null,
+        installmentIntervalDays: Int = 30
     ): Result<SaleEntity> {
         return try {
+            require(customer.id > 0L) { "Client enregistré requis pour émettre une facture" }
             require(quantity > 0) { "La quantité doit être positive" }
             require(saleType == SaleType.CASH || saleType == SaleType.INSTALLMENT) {
                 "Type de vente invalide"
@@ -286,6 +367,12 @@ class KasaOfflineRepository(
             val unitCost = freshProduct.unitCost(currency)
             val totalPrice = unitPrice * quantity
             val profitAmount = (unitPrice - unitCost) * quantity
+            require(unitPrice.isFinite() && totalPrice.isFinite() && totalPrice > 0.0) {
+                "Le prix total de la vente doit être positif"
+            }
+            require(unitCost.isFinite() && profitAmount.isFinite()) {
+                "Coût ou marge invalide"
+            }
             require(profitAmount >= 0.0) { "Marge négative bloquée : le prix de vente est inférieur au coût" }
 
             val paidAmount = if (saleType == SaleType.CASH) {
@@ -302,14 +389,24 @@ class KasaOfflineRepository(
                 0L
             }
 
-            val safeCount = if (isInstallment && remainingAmount > 0.0) installmentCount.coerceIn(1, 12) else 1
-            val schedules = buildInstallmentSchedules(
-                totalRemaining = remainingAmount,
-                count = safeCount,
-                nowMillis = now,
-                finalDueDateMillis = effectiveDueDate,
-                currency = currency
-            )
+            val safeCount = if (isInstallment && remainingAmount > 0.0) installmentCount.coerceIn(1, 24) else 1
+            val schedules = if (isInstallment && remainingAmount > 0.0) {
+                InstallmentEngine.generateSchedulesForInvoice(
+                    saleId = 0L,
+                    customerId = customer.id,
+                    totalPrice = totalPrice,
+                    paidDownPayment = paidAmount,
+                    installmentCount = safeCount,
+                    nowMillis = now,
+                    finalDueDateMillis = effectiveDueDate,
+                    currency = currency,
+                    firstDueDateMillis = firstDueDateMillis,
+                    intervalDays = installmentIntervalDays
+                )
+            } else {
+                emptyList()
+            }
+            val saleDueDate = schedules.lastOrNull()?.dueDate ?: effectiveDueDate
 
             // Reward Loyalty Points whenever customer buys CASH
             val loyaltyAward = if (saleType == SaleType.CASH) 10 else 0
@@ -327,7 +424,7 @@ class KasaOfflineRepository(
                 currency = currency,
                 paidAmount = paidAmount,
                 remainingAmount = remainingAmount,
-                dueDate = effectiveDueDate,
+                dueDate = saleDueDate,
                 signaturePath = signaturePath,
                 isGiveawayEntry = isGiveawayEntry,
                 installmentCount = safeCount,
@@ -357,40 +454,36 @@ class KasaOfflineRepository(
         }
     }
 
-    private fun buildInstallmentSchedules(
-        totalRemaining: Double,
-        count: Int,
-        nowMillis: Long,
-        finalDueDateMillis: Long,
+    /**
+     * Explicit guard against creating orphan installment schedules unlinked from a valid invoice & customer.
+     */
+    suspend fun createInstallmentScheduleStandaloneGuarded(
+        saleId: Long,
+        customerId: Long,
+        amountDue: Double,
+        dueDateMillis: Long,
         currency: String
-    ): List<InstallmentScheduleEntity> {
-        if (totalRemaining <= 0.0 || count <= 0) return emptyList()
-        val span = (finalDueDateMillis - nowMillis).coerceAtLeast(TimeUtils.MILLIS_PER_DAY * count)
-        val stepMillis = span / count
-        val each = (totalRemaining / count)
-        var allocated = 0.0
-        return (1..count).map { index ->
-            val due = if (index == count) finalDueDateMillis else (nowMillis + stepMillis * index)
-            val amount = if (index == count) (totalRemaining - allocated).coerceAtLeast(0.0) else each
-            allocated += amount
-            InstallmentScheduleEntity(
-                saleId = 0L,
-                installmentNumber = index,
-                dueDate = due,
-                amountDue = amount,
-                amountPaid = 0.0,
-                currency = currency,
-                status = "PENDING",
-                paidAt = 0L,
-                isSynced = false
-            )
+    ): Result<Unit> {
+        return try {
+            InstallmentEngine.validateLinkedScheduleCreation(saleId, customerId)
+            val sale = localDb.saleDao().getById(saleId)
+                ?: throw IllegalStateException("Facture #$saleId introuvable : échéancier orphelin interdit")
+            require(sale.customerId == customerId) {
+                "Client incohérent avec la facture #$saleId"
+            }
+            require(amountDue.isFinite() && amountDue > 0.0) { "Montant d'échéance invalide" }
+            require(dueDateMillis > 0L) { "Date d'échéance invalide" }
+            throw IllegalStateException("Les échéanciers doivent être générés automatiquement lors de la facturation.")
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
     suspend fun receiveInstallmentPayment(
         sale: SaleEntity,
         amount: Double,
-        paymentChannel: PaymentChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+        paymentChannel: PaymentChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF,
+        targetScheduleId: Long? = null
     ): Result<InstallmentPaymentOutcome> {
         return try {
             val freshSale = localDb.saleDao().getById(sale.id) ?: sale
@@ -405,7 +498,7 @@ class KasaOfflineRepository(
             }
             require(!freshSale.isCancelled) { "Vente annulée : encaissement refusé" }
             require(freshSale.remainingAmount > 0.001) { "Cette vente est déjà entièrement soldée" }
-            require(amount > 0.0) { "Le montant encaissé doit être positif" }
+            require(amount.isFinite() && amount > 0.0) { "Le montant encaissé doit être positif" }
             require(amount <= freshSale.remainingAmount + 0.001) {
                 "Surpaiement refusé : le montant dépasse le solde restant"
             }
@@ -451,8 +544,21 @@ class KasaOfflineRepository(
                 paymentDao = localDb.paymentDao(),
                 transactionDao = localDb.transactionDao(),
                 customerDao = localDb.customerDao(),
-                scheduleDao = localDb.installmentScheduleDao()
+                scheduleDao = localDb.installmentScheduleDao(),
+                targetScheduleId = targetScheduleId
             )
+
+            val customer = localDb.customerDao().getById(updatedSale.customerId)
+            val updatedSchedules = localDb.installmentScheduleDao().getForSale(updatedSale.id)
+            val generatedReceipt = runCatching {
+                reminderEngine.onPaymentRecorded(
+                    sale = updatedSale,
+                    payment = finalPayment,
+                    customer = customer,
+                    schedulesAfterPayment = updatedSchedules,
+                    nowMillis = now
+                )
+            }.getOrNull()
 
             Result.success(
                 InstallmentPaymentOutcome(
@@ -461,7 +567,8 @@ class KasaOfflineRepository(
                     discountApplied = discount,
                     earlyBirdApplied = earlyBird,
                     loyaltyPointsAwarded = pointsAwarded,
-                    createdPayment = finalPayment
+                    createdPayment = finalPayment,
+                    generatedReceiptReminder = generatedReceipt
                 )
             )
         } catch (e: Exception) {
@@ -484,17 +591,61 @@ class KasaOfflineRepository(
                 nowMillis = now,
                 dayKey = TimeUtils.todayKey(now),
                 productDao = localDb.productDao(),
+                paymentDao = localDb.paymentDao(),
                 stockMovementDao = localDb.stockMovementDao(),
                 scheduleDao = localDb.installmentScheduleDao(),
                 expenseDao = localDb.expenseDao(),
                 transactionDao = localDb.transactionDao(),
                 chatDao = localDb.chatDao()
             )
+            localDb.installmentReminderDao().cancelPendingForSale(saleId, now)
+            localDb.customerDao().getById(cancelled.customerId)?.let { cust ->
+                val allSales = localDb.saleDao().getAllNow().filter { it.customerId == cust.id }
+                val allSchedules = localDb.installmentScheduleDao().getForCustomer(cust.id)
+                val nextStatus = InstallmentEngine.recomputeCustomerStatus(cust, allSales, allSchedules, now)
+                if (cust.status != nextStatus) {
+                    localDb.customerDao().updateStatus(cust.id, nextStatus, now)
+                }
+            }
             Result.success(cancelled)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    suspend fun rescheduleInstallment(
+        scheduleId: Long,
+        newDueDateMillis: Long,
+        reason: String,
+        actorUid: String,
+        actorName: String,
+        actorRole: String
+    ): Result<RescheduleOutcome> = InstallmentEngine.rescheduleInstallmentAtomic(
+        localDb = localDb,
+        scheduleId = scheduleId,
+        newDueDateMillis = newDueDateMillis,
+        reason = reason,
+        actorUid = actorUid,
+        actorName = actorName,
+        actorRole = actorRole,
+        nowMillis = TimeUtils.nowMillis()
+    )
+
+    suspend fun refreshWhatsAppApiStatus(): WhatsAppApiStatus = reminderEngine.refreshApiStatus()
+
+    suspend fun runReminderScanNow(nowMillis: Long = TimeUtils.nowMillis()): Result<ReminderScanSummary> {
+        return try {
+            Result.success(reminderEngine.runReminderScan(nowMillis))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markReminderSentManual(reminderId: Long): Result<InstallmentReminderEntity> =
+        reminderEngine.markSentManually(reminderId, TimeUtils.nowMillis())
+
+    suspend fun retryReminderApi(reminderId: Long): Result<InstallmentReminderEntity> =
+        reminderEngine.retrySendViaApi(reminderId, TimeUtils.nowMillis())
 
     suspend fun addExpense(
         title: String,
@@ -505,7 +656,11 @@ class KasaOfflineRepository(
         note: String = "",
         receiptUri: String = ""
     ) {
-        require(amount > 0.0) { "Expense amount must be positive" }
+        require(title.trim().isNotEmpty()) { "Titre de dépense requis" }
+        require(amount.isFinite() && amount > 0.0) { "Expense amount must be positive" }
+        require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) {
+            "Devise invalide : seules USD et CDF sont autorisées"
+        }
         val now = TimeUtils.nowMillis()
         localDb.expenseDao().recordExpenseAtomic(
             expense = ExpenseEntity(
@@ -534,8 +689,8 @@ class KasaOfflineRepository(
     ): Result<CurrencyExchangeEntity> {
         return try {
             require(fromCurrency == CurrencyCode.USD || fromCurrency == CurrencyCode.CDF) { "Devise source invalide" }
-            require(fromAmount > 0.0) { "Montant source invalide" }
-            require(rate > 0.0) { "Taux de change invalide" }
+            require(fromAmount.isFinite() && fromAmount > 0.0) { "Montant source invalide" }
+            require(rate.isFinite() && rate > 0.0) { "Taux de change invalide" }
 
             val toCurrency = if (fromCurrency == CurrencyCode.USD) CurrencyCode.CDF else CurrencyCode.USD
             val toAmount = if (fromCurrency == CurrencyCode.USD) fromAmount * rate else fromAmount / rate
@@ -595,7 +750,7 @@ class KasaOfflineRepository(
             val cleanName = supplierName.trim()
             require(cleanName.isNotBlank()) { "Nom du fournisseur requis" }
             require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) { "Devise invalide" }
-            require(totalAmount > 0.0) { "Montant invalide" }
+            require(totalAmount.isFinite() && totalAmount > 0.0) { "Montant invalide" }
             val now = TimeUtils.nowMillis()
             val entity = SupplierDebtEntity(
                 remoteId = "sup_${now}_${cleanName.hashCode().toUInt()}",
@@ -626,6 +781,7 @@ class KasaOfflineRepository(
         note: String = ""
     ): Result<SupplierDebtEntity> {
         return try {
+            require(amount.isFinite() && amount > 0.0) { "Montant invalide pour le règlement fournisseur" }
             val now = TimeUtils.nowMillis()
             val updated = localDb.supplierDebtDao().recordSupplierPaymentAtomic(
                 debtId = debtId,

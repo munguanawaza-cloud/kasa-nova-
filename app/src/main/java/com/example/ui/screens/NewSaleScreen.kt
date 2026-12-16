@@ -103,6 +103,8 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
+import com.example.domain.InstallmentEngine
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewSaleScreen(
@@ -119,7 +121,8 @@ fun NewSaleScreen(
         isGiveawayEntry: Boolean,
         installmentCount: Int,
         onSuccess: (SaleEntity) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        installmentIntervalDays: Int
     ) -> Unit,
     onCancelSale: (saleId: Long, reason: String) -> Unit = { _, _ -> },
     onNavigateScanReport: () -> Unit = {}
@@ -146,6 +149,7 @@ fun NewSaleScreen(
     var paidInputText by remember { mutableStateOf("0") }
     var dueDaysText by remember { mutableStateOf("30") }
     var installmentCount by remember { mutableIntStateOf(3) }
+    var intervalDays by remember { mutableIntStateOf(30) }
     var signaturePath by remember { mutableStateOf("") }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showScanDialog by remember { mutableStateOf(false) }
@@ -329,6 +333,19 @@ fun NewSaleScreen(
                     }
 
                     if (saleType == SaleType.INSTALLMENT) {
+                        val cashRefTotal = (selectedProduct?.unitPrice(currency, isInstallment = false) ?: 0.0) * quantity
+                        if (cashRefTotal > 0.0) {
+                            Text(
+                                text = if (isArabic) {
+                                    "السعر النقدي المرجعي: ${formatCurrency(cashRefTotal, currency)}"
+                                } else {
+                                    "Prix Cash de référence : ${formatCurrency(cashRefTotal, currency)}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = UsdEmerald,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = paidInputText,
@@ -343,7 +360,7 @@ fun NewSaleScreen(
                             OutlinedTextField(
                                 value = dueDaysText,
                                 onValueChange = { dueDaysText = it },
-                                label = { Text(strings.dueDateLabel) },
+                                label = { Text(if (isArabic) "أول قسط (أيام)" else "1ère échéance (j)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
                                 modifier = Modifier
@@ -351,15 +368,93 @@ fun NewSaleScreen(
                                     .testTag("due_days_input")
                             )
                         }
-                        CustomDropdown(
-                            label = if (isArabic) "عدد الأقساط" else "Nombre d'échéances",
-                            options = (1..6).map { "$it" },
-                            selected = "$installmentCount",
-                            onSelected = { chosen ->
-                                installmentCount = chosen.toIntOrNull()?.coerceIn(1, 6) ?: 1
-                            },
-                            anchorTestTag = "installment_count_dropdown"
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CustomDropdown(
+                                label = if (isArabic) "عدد الأقساط" else "Nombre d'échéances",
+                                options = (1..12).map { "$it" },
+                                selected = "$installmentCount",
+                                onSelected = { chosen ->
+                                    installmentCount = chosen.toIntOrNull()?.coerceIn(1, 12) ?: 1
+                                },
+                                anchorTestTag = "installment_count_dropdown",
+                                modifier = Modifier.weight(1f)
+                            )
+                            CustomDropdown(
+                                label = if (isArabic) "الفاصل (أيام)" else "Intervalle",
+                                options = listOf("7j (Hebdo)", "14j (Quinzaine)", "30j (Mensuel)"),
+                                selected = when (intervalDays) {
+                                    7 -> "7j (Hebdo)"
+                                    14 -> "14j (Quinzaine)"
+                                    else -> "30j (Mensuel)"
+                                },
+                                onSelected = { chosen ->
+                                    intervalDays = when {
+                                        chosen.startsWith("7") -> 7
+                                        chosen.startsWith("14") -> 14
+                                        else -> 30
+                                    }
+                                },
+                                anchorTestTag = "installment_interval_dropdown",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (selectedCustomer != null && remaining > 0.01 && total > 0.0) {
+                            val nowPreview = TimeUtils.nowMillis()
+                            val firstDuePreview = TimeUtils.defaultDueDateMillis(
+                                fromMillis = nowPreview,
+                                daysAhead = (dueDaysText.toIntOrNull() ?: 30).coerceAtLeast(1)
+                            )
+                            val previewSchedules = remember(selectedCustomer.id, total, paidAmount, installmentCount, firstDuePreview, intervalDays, currency) {
+                                runCatching {
+                                    InstallmentEngine.generateSchedulesForInvoice(
+                                        saleId = 0L,
+                                        customerId = selectedCustomer.id.coerceAtLeast(1L),
+                                        totalPrice = total,
+                                        paidDownPayment = paidAmount,
+                                        installmentCount = installmentCount,
+                                        nowMillis = nowPreview,
+                                        finalDueDateMillis = firstDuePreview + (installmentCount - 1L) * intervalDays * TimeUtils.MILLIS_PER_DAY,
+                                        currency = currency,
+                                        firstDueDateMillis = firstDuePreview,
+                                        intervalDays = intervalDays
+                                    )
+                                }.getOrDefault(emptyList())
+                            }
+                            if (previewSchedules.isNotEmpty()) {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("installment_preview_card")
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = if (isArabic) "معاينة جدول الأقساط (${previewSchedules.size})" else "Aperçu Échéancier Facture (${previewSchedules.size})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SovereignGold,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        previewSchedules.forEach { item ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "#${item.installmentNumber} · ${TimeUtils.formatDateOnly(item.dueDate)}",
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                                Text(
+                                                    text = formatCurrency(item.amountDue, item.currency),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -517,7 +612,8 @@ fun NewSaleScreen(
                             },
                             { err ->
                                 errorMessage = err
-                            }
+                            },
+                            intervalDays
                         )
                     },
                     enabled = canSubmit,
@@ -756,7 +852,8 @@ fun NewSaleScreen(
                                     { err ->
                                         failures += "${prod.name}: $err"
                                         errorMessage = failures.joinToString(" · ")
-                                    }
+                                    },
+                                    intervalDays
                                 )
                             }
                         }

@@ -46,6 +46,9 @@ interface CustomerDao {
     @Query("UPDATE customers SET status = 'ACTIVE', is_synced = 0, updated_at = :updatedAt WHERE id = :customerId AND status = 'POTENTIAL'")
     suspend fun promotePotentialToActive(customerId: Long, updatedAt: Long)
 
+    @Query("UPDATE customers SET status = :status, is_synced = 0, updated_at = :updatedAt WHERE id = :customerId")
+    suspend fun updateStatus(customerId: Long, status: String, updatedAt: Long)
+
     @Query("UPDATE customers SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
 
@@ -203,6 +206,10 @@ interface SaleDao {
         dayKey: String,
         schedules: List<InstallmentScheduleEntity>
     ): Long {
+        require(sale.customerId > 0L) { "Client requis pour toute facture et échéancier" }
+        if (sale.remoteId.isNotBlank()) {
+            findByRemoteId(sale.remoteId)?.let { return it.id }
+        }
         val product = productDao.getById(sale.productId)
             ?: throw IllegalStateException("Product not found")
         require(product.stockQuantity >= sale.quantity) { "Insufficient stock" }
@@ -257,10 +264,28 @@ interface SaleDao {
         }
 
         if (schedules.isNotEmpty()) {
-            scheduleDao.insertAll(schedules.map { it.copy(saleId = saleId) })
+            val invoiceNumber = "#KN-$saleId"
+            scheduleDao.insertAll(
+                schedules.map { item ->
+                    item.copy(
+                        saleId = saleId,
+                        customerId = sale.customerId,
+                        invoiceNumber = invoiceNumber,
+                        originalDueDate = if (item.originalDueDate > 0L) item.originalDueDate else item.dueDate,
+                        updatedAt = sale.createdAt,
+                        remoteId = item.remoteId.ifBlank { atomicRemoteId("sch") }
+                    )
+                }
+            )
         }
 
         customerDao.promotePotentialToActive(sale.customerId, sale.createdAt)
+        if (sale.type == SaleType.INSTALLMENT && sale.remainingAmount > 0.001) {
+            val cust = customerDao.getById(sale.customerId)
+            if (cust != null && cust.status != CustomerStatus.OVERDUE) {
+                customerDao.updateStatus(sale.customerId, CustomerStatus.INSTALLMENT, sale.createdAt)
+            }
+        }
         if (loyaltyPointsAwarded > 0) {
             customerDao.addLoyaltyPoints(sale.customerId, loyaltyPointsAwarded, sale.createdAt)
         }
@@ -280,8 +305,12 @@ interface SaleDao {
         paymentDao: PaymentDao,
         transactionDao: TransactionDao,
         customerDao: CustomerDao,
-        scheduleDao: InstallmentScheduleDao
+        scheduleDao: InstallmentScheduleDao,
+        targetScheduleId: Long? = null
     ): PaymentEntity {
+        if (payment.remoteId.isNotBlank()) {
+            paymentDao.findByRemoteId(payment.remoteId)?.let { return it }
+        }
         val currentSale = getById(saleId)
             ?: throw IllegalStateException("Vente introuvable")
         require(!currentSale.isCancelled) { "Vente annulée : encaissement refusé" }
@@ -316,19 +345,36 @@ interface SaleDao {
         )
 
         var toAllocate = creditedToBalance
-        val schedules = scheduleDao.getForSale(saleId)
+        val schedules = scheduleDao.getForSale(saleId).let { list ->
+            if (targetScheduleId != null) {
+                list.sortedWith(
+                    compareBy<InstallmentScheduleEntity> { if (it.id == targetScheduleId) 0 else 1 }
+                        .thenBy { it.installmentNumber }
+                )
+            } else {
+                list
+            }
+        }
         for (item in schedules) {
             if (toAllocate <= 0.0001) break
             val itemRemaining = (item.amountDue - item.amountPaid).coerceAtLeast(0.0)
-            if (itemRemaining <= 0.0001 || item.status == "PAID" || item.status == "CANCELLED") continue
+            if (itemRemaining <= 0.0001 ||
+                item.status == InstallmentScheduleStatus.PAID ||
+                item.status == InstallmentScheduleStatus.CANCELLED
+            ) continue
             val alloc = toAllocate.coerceAtMost(itemRemaining)
             val newPaidItem = item.amountPaid + alloc
-            val newStatus = if (newPaidItem >= item.amountDue - 0.01) "PAID" else "PARTIAL"
+            val newStatus = if (newPaidItem >= item.amountDue - 0.01) {
+                InstallmentScheduleStatus.PAID
+            } else {
+                InstallmentScheduleStatus.PARTIALLY_PAID
+            }
             scheduleDao.update(
                 item.copy(
                     amountPaid = newPaidItem,
                     status = newStatus,
                     paidAt = nowMillis,
+                    updatedAt = nowMillis,
                     isSynced = false
                 )
             )
@@ -350,6 +396,7 @@ interface SaleDao {
         nowMillis: Long,
         dayKey: String,
         productDao: ProductDao,
+        paymentDao: PaymentDao,
         stockMovementDao: StockMovementDao,
         scheduleDao: InstallmentScheduleDao,
         expenseDao: ExpenseDao,
@@ -366,7 +413,7 @@ interface SaleDao {
             isSynced = false
         )
         updateSale(cancelledSale)
-        scheduleDao.cancelForSale(saleId)
+        scheduleDao.cancelForSale(saleId, nowMillis)
 
         val product = productDao.getById(sale.productId)
         if (product != null) {
@@ -388,13 +435,17 @@ interface SaleDao {
             )
         }
 
-        if (sale.paidAmount > 0.0) {
+        val recordedDiscounts = paymentDao.getForSaleNow(saleId)
+            .sumOf { it.discountApplied.coerceAtLeast(0.0) }
+        val netCashToRefund = (sale.paidAmount - recordedDiscounts).coerceIn(0.0, sale.paidAmount)
+
+        if (netCashToRefund > 0.0) {
             val txCurr = if (sale.currency == CurrencyCode.USD) CurrencyType.USD else CurrencyType.CDF
             val txChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
             expenseDao.insert(
                 ExpenseEntity(
                     title = "Remboursement annulation #KN-$saleId",
-                    amount = sale.paidAmount,
+                    amount = netCashToRefund,
                     currency = sale.currency,
                     expenseDate = nowMillis,
                     dayKey = dayKey,
@@ -408,7 +459,7 @@ interface SaleDao {
             transactionDao.insertTransaction(
                 TransactionEntity(
                     type = TransactionType.EXPENSE,
-                    amount = sale.paidAmount,
+                    amount = netCashToRefund,
                     currency = txCurr,
                     paymentChannel = txChannel,
                     customerName = sale.customerName,
@@ -443,6 +494,9 @@ interface PaymentDao {
 
     @Query("SELECT * FROM payments WHERE sale_id = :saleId ORDER BY payment_date DESC")
     fun observeForSale(saleId: Long): Flow<List<PaymentEntity>>
+
+    @Query("SELECT * FROM payments WHERE sale_id = :saleId ORDER BY payment_date DESC")
+    suspend fun getForSaleNow(saleId: Long): List<PaymentEntity>
 
     @Query("SELECT * FROM payments WHERE day_key = :dayKey")
     suspend fun getByDay(dayKey: String): List<PaymentEntity>
@@ -675,11 +729,29 @@ interface InstallmentScheduleDao {
     @Query("SELECT * FROM installment_schedules ORDER BY due_date ASC, installment_number ASC")
     fun observeAll(): Flow<List<InstallmentScheduleEntity>>
 
+    @Query("SELECT * FROM installment_schedules ORDER BY due_date ASC, installment_number ASC")
+    suspend fun getAllNow(): List<InstallmentScheduleEntity>
+
+    @Query("SELECT * FROM installment_schedules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): InstallmentScheduleEntity?
+
+    @Query("SELECT * FROM installment_schedules WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): InstallmentScheduleEntity?
+
     @Query("SELECT * FROM installment_schedules WHERE sale_id = :saleId ORDER BY installment_number ASC")
     fun observeForSale(saleId: Long): Flow<List<InstallmentScheduleEntity>>
 
     @Query("SELECT * FROM installment_schedules WHERE sale_id = :saleId ORDER BY installment_number ASC")
     suspend fun getForSale(saleId: Long): List<InstallmentScheduleEntity>
+
+    @Query("SELECT * FROM installment_schedules WHERE customer_id = :customerId ORDER BY due_date ASC, installment_number ASC")
+    suspend fun getForCustomer(customerId: Long): List<InstallmentScheduleEntity>
+
+    @Query("SELECT * FROM installment_schedules WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<InstallmentScheduleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: InstallmentScheduleEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<InstallmentScheduleEntity>)
@@ -687,8 +759,71 @@ interface InstallmentScheduleDao {
     @Update
     suspend fun update(item: InstallmentScheduleEntity)
 
-    @Query("UPDATE installment_schedules SET status = 'CANCELLED', is_synced = 0 WHERE sale_id = :saleId")
-    suspend fun cancelForSale(saleId: Long)
+    @Query("UPDATE installment_schedules SET status = 'CANCELLED', updated_at = :updatedAt, is_synced = 0 WHERE sale_id = :saleId")
+    suspend fun cancelForSale(saleId: Long, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE installment_schedules SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
+}
+
+@Dao
+interface InstallmentReminderDao {
+    @Query("SELECT * FROM installment_reminders ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<InstallmentReminderEntity>>
+
+    @Query("SELECT * FROM installment_reminders ORDER BY created_at DESC")
+    suspend fun getAllNow(): List<InstallmentReminderEntity>
+
+    @Query("SELECT * FROM installment_reminders WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): InstallmentReminderEntity?
+
+    @Query("SELECT * FROM installment_reminders WHERE sale_id = :saleId ORDER BY created_at DESC")
+    suspend fun getForSale(saleId: Long): List<InstallmentReminderEntity>
+
+    @Query("SELECT * FROM installment_reminders WHERE dedup_key = :dedupKey LIMIT 1")
+    suspend fun findByDedupKey(dedupKey: String): InstallmentReminderEntity?
+
+    @Query("SELECT * FROM installment_reminders WHERE remote_id = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): InstallmentReminderEntity?
+
+    @Query("SELECT * FROM installment_reminders WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<InstallmentReminderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(reminder: InstallmentReminderEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(reminder: InstallmentReminderEntity): Long
+
+    @Update
+    suspend fun update(reminder: InstallmentReminderEntity)
+
+    @Query("UPDATE installment_reminders SET status = 'CANCELLED', updated_at = :updatedAt, is_synced = 0 WHERE schedule_id = :scheduleId AND status IN ('PENDING_MANUAL', 'FAILED')")
+    suspend fun cancelPendingForSchedule(scheduleId: Long, updatedAt: Long)
+
+    @Query("UPDATE installment_reminders SET status = 'CANCELLED', updated_at = :updatedAt, is_synced = 0 WHERE sale_id = :saleId AND status IN ('PENDING_MANUAL', 'FAILED')")
+    suspend fun cancelPendingForSale(saleId: Long, updatedAt: Long)
+
+    @Query("UPDATE installment_reminders SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
+}
+
+@Dao
+interface AuditLogDao {
+    @Query("SELECT * FROM audit_logs ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<AuditLogEntity>>
+
+    @Query("SELECT * FROM audit_logs ORDER BY created_at DESC")
+    suspend fun getAllNow(): List<AuditLogEntity>
+
+    @Query("SELECT * FROM audit_logs WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<AuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: AuditLogEntity): Long
+
+    @Query("UPDATE audit_logs SET is_synced = 1, remote_id = :remoteId WHERE id = :id")
+    suspend fun markSyncedWithRemoteId(id: Long, remoteId: String)
 }
 
 @Dao

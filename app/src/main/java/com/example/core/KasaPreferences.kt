@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import java.security.KeyStore
 
 /**
  * Provides EncryptedSharedPreferences backed by Android Keystore MasterKey with automatic fallback recovery on corruption.
@@ -44,13 +43,10 @@ object KasaPreferences {
     internal fun reset(context: Context) {
         val appContext = context.applicationContext
         instance = null
+        // Never delete "_androidx_security_master_key_" from AndroidKeyStore here:
+        // DbEncryption shares that default MasterKey alias to protect SQLCipher passphrases.
         runCatching {
             appContext.deleteSharedPreferences(PREFS_FILE_NAME)
-            val keyStore = KeyStore.getInstance("AndroidKeyStore")
-            keyStore.load(null)
-            if (keyStore.containsAlias("_androidx_security_master_key_")) {
-                keyStore.deleteEntry("_androidx_security_master_key_")
-            }
         }
     }
 

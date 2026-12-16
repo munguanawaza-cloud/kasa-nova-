@@ -60,16 +60,23 @@ import androidx.compose.ui.unit.dp
 import com.example.data.InstallmentPaymentOutcome
 import com.example.data.local.CurrencyCode
 import com.example.data.local.InstallmentScheduleEntity
+import com.example.data.local.InstallmentScheduleStatus
 import com.example.data.local.PaymentEntity
+import com.example.data.local.ReminderDispatchStatus
 import com.example.data.local.SaleEntity
+import com.example.domain.InstallmentEngine
 import com.example.ui.KasaUiState
 import com.example.ui.LocalKasaStrings
+import com.example.ui.theme.CdfCobalt
 import com.example.ui.theme.OverdueCrimson
+import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.UsdEmerald
 import com.example.ui.theme.UsdEmeraldContainer
 import com.example.utils.PdfGenerator
 import com.example.utils.TimeUtils
+import androidx.compose.material.icons.filled.EditCalendar
+import androidx.compose.material.icons.filled.NotificationsActive
 import kotlinx.coroutines.launch
 
 private enum class ScheduleStatusFilter { ALL, DUE_TODAY, OVERDUE }
@@ -83,7 +90,9 @@ fun CollectionsScreen(
         channel: com.example.data.local.PaymentChannel,
         onSuccess: (InstallmentPaymentOutcome) -> Unit,
         onError: (String) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onNavigateReminders: () -> Unit = {},
+    onRescheduleInstallment: (scheduleId: Long, newDueDateMillis: Long, reason: String) -> Unit = { _, _, _ -> }
 ) {
     val strings = LocalKasaStrings.current
     val context = LocalContext.current
@@ -149,12 +158,36 @@ fun CollectionsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text(
-                text = strings.collectionsTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = SovereignGold,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.collectionsTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = SovereignGold,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                val openRemindersCount = state.installmentReminders.count {
+                    it.status == ReminderDispatchStatus.PENDING_MANUAL || it.status == ReminderDispatchStatus.FAILED
+                }
+                OutlinedButton(
+                    onClick = onNavigateReminders,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("open_reminders_button")
+                ) {
+                    Icon(Icons.Filled.NotificationsActive, contentDescription = "Rappels WhatsApp", tint = SovereignGold)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (openRemindersCount > 0) "Rappels ($openRemindersCount)" else "Rappels WA",
+                        color = SovereignGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         item {
@@ -514,6 +547,8 @@ fun CollectionsScreen(
             schedules = schedules,
             payments = payments,
             isArabic = isArabic,
+            isOwner = !state.isOwnerActionRestricted,
+            onRescheduleInstallment = onRescheduleInstallment,
             onDismiss = { scheduleDetailSale = null }
         )
     }
@@ -525,9 +560,14 @@ private fun SaleScheduleHistoryDialog(
     schedules: List<InstallmentScheduleEntity>,
     payments: List<PaymentEntity>,
     isArabic: Boolean,
+    isOwner: Boolean,
+    onRescheduleInstallment: (scheduleId: Long, newDueDateMillis: Long, reason: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val strings = LocalKasaStrings.current
+    val now = TimeUtils.nowMillis()
+    var reschedulingItem by remember { mutableStateOf<InstallmentScheduleEntity?>(null) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -553,22 +593,70 @@ private fun SaleScheduleHistoryDialog(
                     )
                 }
                 items(schedules, key = { "sch_${it.id}" }) { sch ->
+                    val evalStatus = InstallmentEngine.evaluateStatus(sch, now)
+                    val statusColor = when (evalStatus) {
+                        InstallmentScheduleStatus.PAID -> UsdEmerald
+                        InstallmentScheduleStatus.OVERDUE -> OverdueCrimson
+                        InstallmentScheduleStatus.DUE_TODAY,
+                        InstallmentScheduleStatus.PARTIALLY_PAID -> PromiseAmber
+                        InstallmentScheduleStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> CdfCobalt
+                    }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column {
-                                Text("#${sch.installmentNumber} · ${TimeUtils.formatDateOnly(sch.dueDate)}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                                Text("${sch.status}", style = MaterialTheme.typography.labelSmall, color = if (sch.status == "PAID") UsdEmerald else SovereignGold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "#${sch.installmentNumber} · ${TimeUtils.formatDateOnly(sch.dueDate)}",
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = evalStatus,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "${formatCurrency(sch.amountPaid, sch.currency)} / ${formatCurrency(sch.amountDue, sch.currency)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            Text(
-                                text = "${formatCurrency(sch.amountPaid, sch.currency)} / ${formatCurrency(sch.amountDue, sch.currency)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (sch.originalDueDate > 0L && sch.originalDueDate != sch.dueDate) {
+                                Text(
+                                    text = "Date initiale : ${TimeUtils.formatDateOnly(sch.originalDueDate)} · Motif : ${sch.rescheduleReason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PromiseAmber
+                                )
+                            }
+                            if (sch.paidAt > 0L) {
+                                Text(
+                                    text = "Payé le : ${TimeUtils.formatDateOnly(sch.paidAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = UsdEmerald
+                                )
+                            }
+                            if (isOwner && evalStatus != InstallmentScheduleStatus.PAID && evalStatus != InstallmentScheduleStatus.CANCELLED) {
+                                TextButton(
+                                    onClick = { reschedulingItem = sch },
+                                    modifier = Modifier.testTag("reschedule_schedule_button_${sch.id}")
+                                ) {
+                                    Icon(Icons.Filled.EditCalendar, contentDescription = "Reporter l'échéance", tint = SovereignGold)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Reporter l'échéance (Audit)", style = MaterialTheme.typography.labelSmall, color = SovereignGold)
+                                }
+                            }
                         }
                     }
                 }
@@ -600,6 +688,64 @@ private fun SaleScheduleHistoryDialog(
             TextButton(onClick = onDismiss) { Text(strings.cancel) }
         }
     )
+
+    reschedulingItem?.let { item ->
+        var daysText by remember { mutableStateOf("7") }
+        var reasonText by remember { mutableStateOf("") }
+        val daysDelta = daysText.toIntOrNull() ?: 0
+        val newDueMillis = item.dueDate + daysDelta.toLong() * TimeUtils.MILLIS_PER_DAY
+        val canConfirm = daysDelta != 0 && reasonText.trim().length >= 3
+
+        AlertDialog(
+            onDismissRequest = { reschedulingItem = null },
+            title = { Text("Reporter tranche #${item.installmentNumber} (Audit)", color = SovereignGold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Date actuelle : ${TimeUtils.formatDateOnly(item.dueDate)} → Nouvelle : ${TimeUtils.formatDateOnly(newDueMillis)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = daysText,
+                        onValueChange = { daysText = it },
+                        label = { Text("Décalage en jours (ex: 7)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reschedule_days_input")
+                    )
+                    OutlinedTextField(
+                        value = reasonText,
+                        onValueChange = { reasonText = it },
+                        label = { Text("Motif obligatoire (min 3 car.)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reschedule_reason_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (canConfirm) {
+                            onRescheduleInstallment(item.id, newDueMillis, reasonText.trim())
+                            reschedulingItem = null
+                        }
+                    },
+                    enabled = canConfirm,
+                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                    modifier = Modifier.testTag("confirm_reschedule_button")
+                ) {
+                    Text("Confirmer & Auditer")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { reschedulingItem = null }) { Text(strings.cancel) }
+            }
+        )
+    }
 }
 
 private data class ReceiptDialogData(

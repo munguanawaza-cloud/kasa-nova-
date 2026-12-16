@@ -13,6 +13,7 @@ import com.example.data.InstallmentPaymentOutcome
 import com.example.data.KasaOfflineRepository
 import com.example.data.OperationalMetricsStore
 import com.example.data.firebase.KasaFirebaseService
+import com.example.data.local.AuditLogEntity
 import com.example.data.local.ChatEntity
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CurrencyExchangeEntity
@@ -25,6 +26,7 @@ import com.example.data.local.FleetTripEntity
 import com.example.data.local.FleetTripStatus
 import com.example.data.local.FleetVehicleEntity
 import com.example.data.local.GpsRoutePointEntity
+import com.example.data.local.InstallmentReminderEntity
 import com.example.data.local.InstallmentScheduleEntity
 import com.example.data.local.KasaDatabase
 import com.example.data.local.PaymentChannel
@@ -36,12 +38,19 @@ import com.example.data.local.StockMovementEntity
 import com.example.data.local.StockMovementReason
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierDebtStatus
+import com.example.data.sync.AccessRequestRecord
+import com.example.data.sync.AccessRequestStatus
 import com.example.data.sync.CashDropRecord
 import com.example.data.sync.ChatMessageRecord
 import com.example.data.sync.FirebaseSyncManager
 import com.example.data.sync.KasaSyncScheduler
+import com.example.domain.FirebaseWhatsAppGateway
+import com.example.domain.ReminderScanSummary
+import com.example.domain.RescheduleOutcome
+import com.example.domain.WhatsAppApiStatus
 import com.example.location.FleetLocationService
 import com.example.location.FleetTrackingController
+import com.example.reminders.InstallmentReminderScheduler
 import com.example.scan.Confirmed
 import com.example.utils.ReconciliationStatus
 import com.example.utils.TimeUtils
@@ -159,7 +168,17 @@ data class KasaUiState(
     val customerVisits: List<CustomerVisitEntity> = emptyList(),
     val isFleetTrackingActive: Boolean = false,
     val isFleetServiceRunning: Boolean = false,
-    val selectedFleetDayKey: String = TimeUtils.todayKey()
+    val selectedFleetDayKey: String = TimeUtils.todayKey(),
+    val installmentReminders: List<InstallmentReminderEntity> = emptyList(),
+    val auditLogs: List<AuditLogEntity> = emptyList(),
+    val whatsAppApiStatus: WhatsAppApiStatus = WhatsAppApiStatus(),
+    val lastReminderScanSummary: ReminderScanSummary? = null,
+    val isScanningReminders: Boolean = false,
+    val accessRequests: List<AccessRequestRecord> = emptyList(),
+    val myAccessRequest: AccessRequestRecord? = null,
+    val isSubmittingAccessRequest: Boolean = false,
+    val isResolvingAccessRequest: Boolean = false,
+    val defaultShopIdInput: String = "kasa_kolwezi_main"
 ) {
     val isOwnerActionRestricted: Boolean
         get() = isPendingApproval ||
@@ -171,7 +190,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val localDb = KasaDatabase.getInstance(application)
     private val syncManager = FirebaseSyncManager(application, localDb)
-    private val repository = KasaOfflineRepository(localDb, syncManager)
+    private val whatsAppGateway = FirebaseWhatsAppGateway(application)
+    private val repository = KasaOfflineRepository(localDb, syncManager, whatsAppGateway)
     private val operationalStore = OperationalMetricsStore(application)
     private val aiManager by lazy { KasaAiManager() }
 
@@ -182,6 +202,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     private var chatStreamJob: Job? = null
     private var liveFleetVehiclesJob: Job? = null
     private var liveFleetTripsJob: Job? = null
+    private var accessRequestStreamJob: Job? = null
     private val remoteVehiclesFlow = MutableStateFlow<List<FleetVehicleEntity>>(emptyList())
     private val remoteTripsFlow = MutableStateFlow<List<FleetTripEntity>>(emptyList())
 
@@ -207,16 +228,24 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeExtendedLedgerStreams() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                combine(
+                val coreExt = combine(
                     repository.observeStockMovements(),
                     repository.observeInstallmentSchedules(),
                     repository.observeCurrencyExchanges(),
                     repository.observeSupplierDebts()
                 ) { movements, schedules, exchanges, supplierDebts ->
                     Quad(movements, schedules, exchanges, supplierDebts)
+                }
+                combine(
+                    coreExt,
+                    repository.observeInstallmentReminders(),
+                    repository.observeAuditLogs()
+                ) { quad, reminders, audits ->
+                    Triple(quad, reminders, audits)
                 }.catch { err ->
                     CrashReporter.recordNonFatal("KasaViewModel", "Extended ledger observation error", err)
-                }.collect { (movements, schedules, exchanges, supplierDebts) ->
+                }.collect { (quad, reminders, audits) ->
+                    val (movements, schedules, exchanges, supplierDebts) = quad
                     val activeSup = supplierDebts.filter {
                         it.status == SupplierDebtStatus.ACTIVE && it.remainingAmount > 0.0
                     }
@@ -226,6 +255,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         current.copy(
                             stockMovements = movements,
                             installmentSchedules = schedules,
+                            installmentReminders = reminders,
+                            auditLogs = audits,
                             currencyExchanges = exchanges,
                             supplierDebts = supplierDebts,
                             supplierDebtsUsd = supUsd,
@@ -338,7 +369,9 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         val fleetUnsynced = current.vehicles.count { !it.isSynced } +
                             current.fleetTrips.count { !it.isSynced } +
                             current.gpsRoutePoints.count { !it.isSynced } +
-                            current.customerVisits.count { !it.isSynced }
+                            current.customerVisits.count { !it.isSynced } +
+                            current.installmentSchedules.count { !it.isSynced } +
+                            current.installmentReminders.count { !it.isSynced }
                         val summary = FinancialSummary(
                             grossSalesUsd = grossSalesUsdAll,
                             grossSalesCdf = grossSalesCdfAll,
@@ -462,6 +495,26 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 CrashReporter.recordNonFatal("KasaViewModel", "Live trips stream error", e)
             }
         }
+        accessRequestStreamJob?.cancel()
+        if (isOwner) {
+            accessRequestStreamJob = viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    repository.observeShopAccessRequests()
+                        .catch { err ->
+                            CrashReporter.logBreadcrumb("KasaViewModel", "Access requests stream skipped: ${err.message}")
+                        }
+                        .collect { requests ->
+                            _uiState.update { it.copy(accessRequests = requests) }
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    CrashReporter.recordNonFatal("KasaViewModel", "Access requests stream error", e)
+                }
+            }
+        } else {
+            _uiState.update { it.copy(accessRequests = emptyList()) }
+        }
     }
 
     private fun observeFleetStreams() {
@@ -542,6 +595,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         liveFleetVehiclesJob = null
         liveFleetTripsJob?.cancel()
         liveFleetTripsJob = null
+        accessRequestStreamJob?.cancel()
+        accessRequestStreamJob = null
         remoteVehiclesFlow.value = emptyList()
         remoteTripsFlow.value = emptyList()
         KasaSyncScheduler.cancelAllSyncWork(getApplication())
@@ -555,6 +610,10 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 isRefreshingClaims = false,
                 cashDrops = emptyList(),
                 chatMessages = emptyList(),
+                accessRequests = emptyList(),
+                myAccessRequest = null,
+                isSubmittingAccessRequest = false,
+                isResolvingAccessRequest = false,
                 lastCreatedSale = null,
                 latestCashDropOtp = null,
                 latestCashDropPlainOtp = null,
@@ -572,18 +631,24 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             val claims = com.example.auth.UserClaimsManager.refreshClaims(getApplication())
             val signedIn = claims != null || repository.isCloudSignedIn()
             val isPending = claims != null && claims.isPendingApproval
+            val savedShop = claims?.uid?.let { repository.getSavedPendingShopId(it) } ?: "kasa_kolwezi_main"
             _uiState.update {
                 it.copy(
                     userClaims = claims,
                     isPendingApproval = isPending,
                     isRefreshingClaims = false,
-                    isCloudSignedIn = signedIn
+                    isCloudSignedIn = signedIn,
+                    defaultShopIdInput = savedShop
                 )
             }
             if (claims != null && !claims.isPendingApproval) {
                 observeCloudStreams()
                 KasaSyncScheduler.ensurePeriodicSync(getApplication())
                 KasaSyncScheduler.enqueueImmediateSync(getApplication())
+                InstallmentReminderScheduler.ensurePeriodicReminders(getApplication())
+                refreshWhatsAppStatus()
+            } else if (claims != null && claims.isPendingApproval) {
+                refreshMyAccessRequest(savedShop)
             }
         }
     }
@@ -836,12 +901,25 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         isGiveawayEntry: Boolean,
         installmentCount: Int = 1,
         onSuccess: (SaleEntity) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        installmentIntervalDays: Int = 30
     ) {
+        if (_uiState.value.isOperationBusy) {
+            onError("Opération déjà en cours")
+            return
+        }
+        _uiState.update { it.copy(isOperationBusy = true) }
         viewModelScope.launch {
             try {
-                val dueMillis = if (saleType == SaleType.INSTALLMENT) {
-                    TimeUtils.defaultDueDateMillis(daysAhead = dueDaysAhead.coerceAtLeast(1))
+                val now = TimeUtils.nowMillis()
+                val firstDue = if (saleType == SaleType.INSTALLMENT) {
+                    TimeUtils.defaultDueDateMillis(fromMillis = now, daysAhead = dueDaysAhead.coerceAtLeast(1))
+                } else {
+                    0L
+                }
+                val finalDue = if (saleType == SaleType.INSTALLMENT) {
+                    firstDue + (installmentCount.coerceIn(1, 24) - 1).toLong() *
+                        installmentIntervalDays.coerceIn(1, 365) * TimeUtils.MILLIS_PER_DAY
                 } else {
                     0L
                 }
@@ -853,10 +931,12 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         saleType = saleType,
                         currency = currency,
                         paidAmountInput = paidAmountInput,
-                        dueDateMillis = dueMillis,
+                        dueDateMillis = finalDue,
                         signaturePath = signaturePath,
                         isGiveawayEntry = isGiveawayEntry,
-                        installmentCount = installmentCount
+                        installmentCount = installmentCount,
+                        firstDueDateMillis = if (saleType == SaleType.INSTALLMENT) firstDue else null,
+                        installmentIntervalDays = installmentIntervalDays
                     )
                 }
                 result.fold(
@@ -882,6 +962,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "createSale failed", e)
                 onError(e.localizedMessage ?: "Sale blocked")
+            } finally {
+                _uiState.update { it.copy(isOperationBusy = false) }
             }
         }
     }
@@ -898,6 +980,11 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             onError(strings.ownerOnlyActionNotice)
             return
         }
+        if (_uiState.value.isOperationBusy) {
+            onError("Opération déjà en cours")
+            return
+        }
+        _uiState.update { it.copy(isOperationBusy = true) }
         viewModelScope.launch {
             try {
                 val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
@@ -930,6 +1017,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 val msg = e.localizedMessage ?: "Annulation impossible"
                 showBanner(msg)
                 onError(msg)
+            } finally {
+                _uiState.update { it.copy(isOperationBusy = false) }
             }
         }
     }
@@ -1036,12 +1125,18 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         amount: Double,
         paymentChannel: PaymentChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF,
         onSuccess: (InstallmentPaymentOutcome) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        targetScheduleId: Long? = null
     ) {
+        if (_uiState.value.isOperationBusy) {
+            onError("Opération déjà en cours")
+            return
+        }
+        _uiState.update { it.copy(isOperationBusy = true) }
         viewModelScope.launch {
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    repository.receiveInstallmentPayment(sale, amount, paymentChannel)
+                    repository.receiveInstallmentPayment(sale, amount, paymentChannel, targetScheduleId)
                 }
                 result.fold(
                     onSuccess = { outcome ->
@@ -1072,6 +1167,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 CrashReporter.recordNonFatal("KasaViewModel", "receiveInstallmentPayment failed", e)
                 onError(e.localizedMessage ?: "Payment failed")
+            } finally {
+                _uiState.update { it.copy(isOperationBusy = false) }
             }
         }
     }
@@ -1147,29 +1244,35 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
             showBanner(strings.ownerOnlyActionNotice)
             return
         }
+        if (_uiState.value.isOperationBusy) return
+        _uiState.update { it.copy(isOperationBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
-                ?: "Propriétaire"
-            val res = repository.paySupplierDebt(
-                debtId = debtId,
-                amount = amount,
-                actorName = actor,
-                note = note
-            )
-            res.fold(
-                onSuccess = {
-                    val isArabic = _uiState.value.language == AppLanguage.AR
-                    _uiState.update {
-                        it.copy(
-                            greenToastMessage = if (isArabic) "تم تسجيل دفعة المورد بنجاح" else "Règlement fournisseur enregistré"
-                        )
+            try {
+                val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
+                    ?: "Propriétaire"
+                val res = repository.paySupplierDebt(
+                    debtId = debtId,
+                    amount = amount,
+                    actorName = actor,
+                    note = note
+                )
+                res.fold(
+                    onSuccess = {
+                        val isArabic = _uiState.value.language == AppLanguage.AR
+                        _uiState.update {
+                            it.copy(
+                                greenToastMessage = if (isArabic) "تم تسجيل دفعة المورد بنجاح" else "Règlement fournisseur enregistré"
+                            )
+                        }
+                        scheduleBackgroundSync()
+                    },
+                    onFailure = { err ->
+                        showBanner(err.localizedMessage ?: "Erreur règlement fournisseur")
                     }
-                    scheduleBackgroundSync()
-                },
-                onFailure = { err ->
-                    showBanner(err.localizedMessage ?: "Erreur règlement fournisseur")
-                }
-            )
+                )
+            } finally {
+                _uiState.update { it.copy(isOperationBusy = false) }
+            }
         }
     }
 
@@ -1181,6 +1284,11 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         onSuccess: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
+        if (_uiState.value.isOperationBusy) {
+            onError("Opération déjà en cours")
+            return
+        }
+        _uiState.update { it.copy(isOperationBusy = true) }
         viewModelScope.launch {
             try {
                 val actor = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Caissier" }
@@ -1219,6 +1327,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 val msg = e.localizedMessage ?: "Erreur change"
                 showBanner(msg)
                 onError(msg)
+            } finally {
+                _uiState.update { it.copy(isOperationBusy = false) }
             }
         }
     }
@@ -1900,6 +2010,308 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                     showBanner(err.localizedMessage ?: "Erreur check-out client")
                 }
             )
+        }
+    }
+
+    fun refreshWhatsAppStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching { repository.refreshWhatsAppApiStatus() }.getOrNull() ?: return@launch
+            _uiState.update { it.copy(whatsAppApiStatus = status) }
+        }
+    }
+
+    fun runReminderScanNow() {
+        if (_uiState.value.isScanningReminders) return
+        _uiState.update { it.copy(isScanningReminders = true) }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repository.runReminderScanNow(TimeUtils.nowMillis())
+                }
+                res.fold(
+                    onSuccess = { summary ->
+                        _uiState.update {
+                            it.copy(
+                                lastReminderScanSummary = summary,
+                                whatsAppApiStatus = summary.apiStatus,
+                                greenToastMessage = if (summary.newlyCreatedCount > 0) {
+                                    "${summary.newlyCreatedCount} rappel(s) généré(s) · API=${summary.sentViaApiCount} · Manuel=${summary.pendingManualCount}"
+                                } else {
+                                    "Échéances vérifiées (${summary.evaluatedSchedules} actives, 0 nouveau rappel)."
+                                }
+                            )
+                        }
+                        if (summary.newlyCreatedCount > 0) scheduleBackgroundSync()
+                    },
+                    onFailure = { err ->
+                        showBanner(err.localizedMessage ?: "Échec du scan des échéances")
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(isScanningReminders = false) }
+            }
+        }
+    }
+
+    fun markReminderSentManual(reminderId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repository.markReminderSentManual(reminderId)
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(greenToastMessage = "Rappel WhatsApp marqué comme envoyé manuellement.") }
+                    scheduleBackgroundSync()
+                },
+                onFailure = { err ->
+                    showBanner(err.localizedMessage ?: "Impossible de mettre à jour le statut du rappel")
+                }
+            )
+        }
+    }
+
+    fun retryReminderApi(reminderId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repository.retryReminderApi(reminderId)
+            res.fold(
+                onSuccess = { sent ->
+                    _uiState.update {
+                        it.copy(greenToastMessage = "Rappel envoyé via WhatsApp Cloud API (${sent.providerMessageId}).")
+                    }
+                    scheduleBackgroundSync()
+                },
+                onFailure = { err ->
+                    showBanner(err.localizedMessage ?: "Échec envoi API : utilisez l'envoi manuel WhatsApp")
+                }
+            )
+        }
+    }
+
+    fun rescheduleInstallment(
+        scheduleId: Long,
+        newDueDateMillis: Long,
+        reason: String,
+        onSuccess: (RescheduleOutcome) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (isVerifiedAgentLocked()) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            showBanner(strings.ownerOnlyActionNotice)
+            onError(strings.ownerOnlyActionNotice)
+            return
+        }
+        viewModelScope.launch {
+            val actorUid = resolveCurrentActorUid()
+            val actorName = _uiState.value.userClaims?.email?.substringBefore("@")?.ifBlank { "Propriétaire" }
+                ?: "Propriétaire"
+            val actorRole = if (_uiState.value.userClaims?.isAgent == true && _uiState.value.userClaims?.isOwner != true) {
+                "AGENT"
+            } else {
+                "OWNER"
+            }
+            val result = withContext(Dispatchers.IO) {
+                repository.rescheduleInstallment(
+                    scheduleId = scheduleId,
+                    newDueDateMillis = newDueDateMillis,
+                    reason = reason,
+                    actorUid = actorUid,
+                    actorName = actorName,
+                    actorRole = actorRole
+                )
+            }
+            result.fold(
+                onSuccess = { outcome ->
+                    _uiState.update {
+                        it.copy(greenToastMessage = "Échéance #${outcome.updatedSchedule.installmentNumber} reportée (audit enregistré).")
+                    }
+                    scheduleBackgroundSync()
+                    onSuccess(outcome)
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Impossible de reporter l'échéance"
+                    showBanner(msg)
+                    onError(msg)
+                }
+            )
+        }
+    }
+
+    fun refreshMyAccessRequest(shopId: String = _uiState.value.defaultShopIdInput) {
+        val cleanShop = shopId.trim().ifBlank { return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val req = repository.fetchMyAccessRequest(cleanShop)
+            _uiState.update {
+                it.copy(
+                    myAccessRequest = req ?: it.myAccessRequest,
+                    defaultShopIdInput = cleanShop
+                )
+            }
+        }
+    }
+
+    fun submitAccessRequest(
+        shopId: String,
+        fullName: String,
+        phone: String,
+        requestedRole: String,
+        note: String
+    ) {
+        val cleanShop = shopId.trim()
+        val cleanName = fullName.trim()
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        if (!Regex("^[A-Za-z0-9_-]{1,64}$").matches(cleanShop)) {
+            showBanner(
+                if (isArabic) "معرّف المتجر غير صالح (مثال: kasa_kolwezi_main)"
+                else "Identifiant boutique invalide (ex: kasa_kolwezi_main)"
+            )
+            return
+        }
+        if (cleanName.length < 2) {
+            showBanner(
+                if (isArabic) "يرجى إدخال الاسم الكامل (حرفين على الأقل)"
+                else "Veuillez saisir votre nom complet (min. 2 caractères)"
+            )
+            return
+        }
+        if (_uiState.value.isSubmittingAccessRequest) return
+        _uiState.update { it.copy(isSubmittingAccessRequest = true) }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repository.submitAccessRequest(
+                        shopId = cleanShop,
+                        fullName = cleanName,
+                        phone = phone,
+                        requestedRole = requestedRole,
+                        note = note
+                    )
+                }
+                res.fold(
+                    onSuccess = { record ->
+                        _uiState.update {
+                            it.copy(
+                                myAccessRequest = record,
+                                defaultShopIdInput = cleanShop,
+                                greenToastMessage = if (isArabic) {
+                                    "تم إرسال طلب الانضمام إلى قائمة الانتظار بنجاح"
+                                } else {
+                                    "Demande envoyée dans la liste d'attente avec succès"
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        showBanner(
+                            err.localizedMessage ?: if (isArabic) {
+                                "تعذر إرسال طلب الانضمام"
+                            } else {
+                                "Impossible d'envoyer la demande d'accès"
+                            }
+                        )
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(isSubmittingAccessRequest = false) }
+            }
+        }
+    }
+
+    fun resolveAccessRequest(
+        targetUid: String,
+        decision: String,
+        assignedRole: String = "agent",
+        reason: String = ""
+    ) {
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        if (isVerifiedAgentLocked()) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            showBanner(strings.ownerOnlyActionNotice)
+            return
+        }
+        if (_uiState.value.isResolvingAccessRequest) return
+        _uiState.update { it.copy(isResolvingAccessRequest = true) }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repository.resolveAccessRequest(
+                        targetUid = targetUid,
+                        decision = decision,
+                        assignedRole = assignedRole,
+                        reason = reason
+                    )
+                }
+                res.fold(
+                    onSuccess = {
+                        _uiState.update {
+                            val approved = decision.equals(AccessRequestStatus.APPROVED, ignoreCase = true)
+                            it.copy(
+                                greenToastMessage = when {
+                                    approved && isArabic -> "تمت الموافقة وتفعيل الصلاحية ($assignedRole)"
+                                    approved -> "Demande approuvée · Rôle $assignedRole activé"
+                                    isArabic -> "تم رفض الطلب وتسجيل السبب"
+                                    else -> "Demande refusée et enregistrée"
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        showBanner(
+                            err.localizedMessage ?: if (isArabic) {
+                                "تعذر تحديث حالة الطلب"
+                            } else {
+                                "Impossible de traiter la demande"
+                            }
+                        )
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(isResolvingAccessRequest = false) }
+            }
+        }
+    }
+
+    fun assignUserRoleByUid(targetUid: String, role: String) {
+        val isArabic = _uiState.value.language == AppLanguage.AR
+        if (isVerifiedAgentLocked()) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            showBanner(strings.ownerOnlyActionNotice)
+            return
+        }
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank()) {
+            showBanner(if (isArabic) "يرجى إدخال UID صالح" else "Veuillez saisir un UID valide")
+            return
+        }
+        if (_uiState.value.isResolvingAccessRequest) return
+        _uiState.update { it.copy(isResolvingAccessRequest = true) }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repository.assignUserRoleDirect(cleanUid, role)
+                }
+                res.fold(
+                    onSuccess = {
+                        _uiState.update {
+                            it.copy(
+                                greenToastMessage = if (isArabic) {
+                                    "تم منح الصلاحية ($role) للمستخدم بنجاح"
+                                } else {
+                                    "Accès accordé ($role) pour UID $cleanUid"
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        showBanner(
+                            err.localizedMessage ?: if (isArabic) {
+                                "فشل تعيين الصلاحية"
+                            } else {
+                                "Échec d'attribution du rôle"
+                            }
+                        )
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(isResolvingAccessRequest = false) }
+            }
         }
     }
 

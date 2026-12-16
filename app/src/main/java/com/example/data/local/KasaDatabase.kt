@@ -57,9 +57,11 @@ class KasaTransactionConverters {
         FleetVehicleEntity::class,
         FleetTripEntity::class,
         GpsRoutePointEntity::class,
-        CustomerVisitEntity::class
+        CustomerVisitEntity::class,
+        InstallmentReminderEntity::class,
+        AuditLogEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(KasaTransactionConverters::class)
@@ -81,6 +83,8 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun fleetTripDao(): FleetTripDao
     abstract fun gpsRoutePointDao(): GpsRoutePointDao
     abstract fun customerVisitDao(): CustomerVisitDao
+    abstract fun installmentReminderDao(): InstallmentReminderDao
+    abstract fun auditLogDao(): AuditLogDao
 
     companion object {
         const val DB_NAME = "kasa_nova_offline.db"
@@ -96,6 +100,7 @@ abstract class KasaDatabase : RoomDatabase() {
         val MIGRATION_6_7: Migration = nonDestructiveMigration(6, 7)
         val MIGRATION_7_8: Migration = nonDestructiveMigration(7, 8)
         val MIGRATION_8_9: Migration = nonDestructiveMigration(8, 9)
+        val MIGRATION_9_10: Migration = nonDestructiveMigration(9, 10)
 
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -105,7 +110,8 @@ abstract class KasaDatabase : RoomDatabase() {
             MIGRATION_5_6,
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
         )
 
         private fun nonDestructiveMigration(startVersion: Int, endVersion: Int): Migration {
@@ -273,12 +279,25 @@ abstract class KasaDatabase : RoomDatabase() {
             )
 
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `installment_schedules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` INTEGER NOT NULL, `installment_number` INTEGER NOT NULL, `due_date` INTEGER NOT NULL, `amount_due` REAL NOT NULL, `amount_paid` REAL NOT NULL, `currency` TEXT NOT NULL, `status` TEXT NOT NULL, `paid_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `remote_id` TEXT NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS `installment_schedules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sale_id` INTEGER NOT NULL, `customer_id` INTEGER NOT NULL, `invoice_number` TEXT NOT NULL, `installment_number` INTEGER NOT NULL, `due_date` INTEGER NOT NULL, `original_due_date` INTEGER NOT NULL, `amount_due` REAL NOT NULL, `amount_paid` REAL NOT NULL, `currency` TEXT NOT NULL, `status` TEXT NOT NULL, `paid_at` INTEGER NOT NULL, `reschedule_reason` TEXT NOT NULL, `rescheduled_by` TEXT NOT NULL, `updated_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL, `remote_id` TEXT NOT NULL)"
             )
             addMissingColumns(
                 db, "installment_schedules",
-                mapOf("remote_id" to "TEXT NOT NULL DEFAULT ''")
+                mapOf(
+                    "customer_id" to "INTEGER NOT NULL DEFAULT 0",
+                    "invoice_number" to "TEXT NOT NULL DEFAULT ''",
+                    "original_due_date" to "INTEGER NOT NULL DEFAULT 0",
+                    "reschedule_reason" to "TEXT NOT NULL DEFAULT ''",
+                    "rescheduled_by" to "TEXT NOT NULL DEFAULT ''",
+                    "updated_at" to "INTEGER NOT NULL DEFAULT 0",
+                    "remote_id" to "TEXT NOT NULL DEFAULT ''"
+                )
             )
+            db.execSQL("UPDATE installment_schedules SET original_due_date = due_date WHERE original_due_date = 0")
+            db.execSQL("UPDATE installment_schedules SET invoice_number = '#KN-' || sale_id WHERE invoice_number = '' AND sale_id > 0")
+            db.execSQL("UPDATE installment_schedules SET customer_id = COALESCE((SELECT s.customer_id FROM sales s WHERE s.id = installment_schedules.sale_id LIMIT 1), 0) WHERE customer_id = 0")
+            db.execSQL("UPDATE installment_schedules SET status = 'PARTIALLY_PAID' WHERE status = 'PARTIAL'")
+            db.execSQL("UPDATE installment_schedules SET status = 'UPCOMING' WHERE status = 'PENDING'")
 
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS `currency_exchanges` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `from_currency` TEXT NOT NULL, `from_amount` REAL NOT NULL, `rate` REAL NOT NULL, `to_currency` TEXT NOT NULL, `to_amount` REAL NOT NULL, `actor_name` TEXT NOT NULL, `note` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `day_key` TEXT NOT NULL, `is_synced` INTEGER NOT NULL, `remote_id` TEXT NOT NULL)"
@@ -388,6 +407,17 @@ abstract class KasaDatabase : RoomDatabase() {
                     "is_synced" to "INTEGER NOT NULL DEFAULT 0",
                     "updated_at" to "INTEGER NOT NULL DEFAULT 0"
                 )
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `installment_reminders` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `dedup_key` TEXT NOT NULL, `sale_id` INTEGER NOT NULL, `invoice_number` TEXT NOT NULL, `schedule_id` INTEGER NOT NULL, `installment_number` INTEGER NOT NULL, `customer_id` INTEGER NOT NULL, `customer_name` TEXT NOT NULL, `customer_phone` TEXT NOT NULL, `currency` TEXT NOT NULL, `installment_amount` REAL NOT NULL, `remaining_balance` REAL NOT NULL, `due_date` INTEGER NOT NULL, `trigger_type` TEXT NOT NULL, `message_fr` TEXT NOT NULL, `channel_mode` TEXT NOT NULL, `status` TEXT NOT NULL, `provider_message_id` TEXT NOT NULL, `failure_reason` TEXT NOT NULL, `scheduled_day_key` TEXT NOT NULL, `sent_at_millis` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_installment_reminders_dedup_key` ON `installment_reminders` (`dedup_key`)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `audit_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `actor_uid` TEXT NOT NULL, `actor_name` TEXT NOT NULL, `actor_role` TEXT NOT NULL, `action` TEXT NOT NULL, `target_table` TEXT NOT NULL, `target_id` TEXT NOT NULL, `operation_id` TEXT NOT NULL, `previous_value` TEXT NOT NULL, `new_value` TEXT NOT NULL, `reason` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
             )
         }
 

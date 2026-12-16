@@ -118,6 +118,8 @@ object KasaRoutes {
     const val ROUTE_AUTH = "auth"
     const val ROUTE_SCAN_REPORT = "scan_report"
     const val ROUTE_FLEET = "fleet_tracking"
+    const val ROUTE_REMINDERS = "reminders"
+    const val ROUTE_WAITING_LIST = "waiting_list"
 }
 
 @Composable
@@ -292,7 +294,12 @@ fun MainAppScaffold(
                     claims = effectiveClaims,
                     onRefreshClaims = kasaViewModel::refreshUserClaims,
                     onSignOut = onSignOut,
-                    isRefreshing = state.isRefreshingClaims
+                    isRefreshing = state.isRefreshingClaims,
+                    myAccessRequest = state.myAccessRequest,
+                    defaultShopId = state.defaultShopIdInput,
+                    isSubmittingRequest = state.isSubmittingAccessRequest,
+                    onSubmitAccessRequest = kasaViewModel::submitAccessRequest,
+                    onRefreshRequestStatus = kasaViewModel::refreshMyAccessRequest
                 )
             } else {
                 BoxWithConstraints(
@@ -535,6 +542,8 @@ fun MainAppScaffold(
                                     onNavigateAuth = { navController.navigate(KasaRoutes.ROUTE_AUTH) },
                                     onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) },
                                     onNavigateFleet = { navController.navigate(KasaRoutes.ROUTE_FLEET) },
+                                    onNavigateReminders = { navController.navigate(KasaRoutes.ROUTE_REMINDERS) },
+                                    onNavigateWaitingList = { navController.navigate(KasaRoutes.ROUTE_WAITING_LIST) },
                                     onToggleWorkShift = kasaViewModel::toggleWorkShift,
                                     onRecordExchange = { fromCurr, amt, rate, note ->
                                         kasaViewModel.recordCurrencyExchange(fromCurr, amt, rate, note)
@@ -564,7 +573,23 @@ fun MainAppScaffold(
                             composable(KasaRoutes.ROUTE_NEW_SALE) {
                                 NewSaleScreen(
                                     state = state,
-                                    onCreateSale = kasaViewModel::createSale,
+                                    onCreateSale = { customer, product, quantity, saleType, currency, paidAmount, dueDaysAhead, signaturePath, isGiveawayEntry, installmentCount, onSuccess, onError, intervalDays ->
+                                        kasaViewModel.createSale(
+                                            customer = customer,
+                                            product = product,
+                                            quantity = quantity,
+                                            saleType = saleType,
+                                            currency = currency,
+                                            paidAmountInput = paidAmount,
+                                            dueDaysAhead = dueDaysAhead,
+                                            signaturePath = signaturePath,
+                                            isGiveawayEntry = isGiveawayEntry,
+                                            installmentCount = installmentCount,
+                                            onSuccess = onSuccess,
+                                            onError = onError,
+                                            installmentIntervalDays = intervalDays
+                                        )
+                                    },
                                     onCancelSale = { saleId, reason ->
                                         kasaViewModel.cancelSale(saleId, reason)
                                     },
@@ -585,7 +610,20 @@ fun MainAppScaffold(
                                     state = state,
                                     onReceivePayment = { sale, amount, channel, onSuccess, onError ->
                                         kasaViewModel.receiveInstallmentPayment(sale, amount, channel, onSuccess, onError)
+                                    },
+                                    onNavigateReminders = { navController.navigate(KasaRoutes.ROUTE_REMINDERS) },
+                                    onRescheduleInstallment = { scheduleId, newDueMillis, reason ->
+                                        kasaViewModel.rescheduleInstallment(scheduleId, newDueMillis, reason)
                                     }
+                                )
+                            }
+                            composable(KasaRoutes.ROUTE_REMINDERS) {
+                                RemindersScreen(
+                                    state = state,
+                                    onRefreshWhatsAppStatus = kasaViewModel::refreshWhatsAppStatus,
+                                    onRunScanNow = kasaViewModel::runReminderScanNow,
+                                    onMarkSentManual = kasaViewModel::markReminderSentManual,
+                                    onRetryApi = kasaViewModel::retryReminderApi
                                 )
                             }
                             composable(KasaRoutes.ROUTE_CRM) {
@@ -659,6 +697,13 @@ fun MainAppScaffold(
                                     onCheckOutVisit = kasaViewModel::checkOutCustomerVisit,
                                     onNavigateNewSale = { navController.navigate(KasaRoutes.ROUTE_NEW_SALE) },
                                     onNavigateCollections = { navController.navigate(KasaRoutes.ROUTE_COLLECTIONS) }
+                                )
+                            }
+                            composable(KasaRoutes.ROUTE_WAITING_LIST) {
+                                WaitingListScreen(
+                                    state = state,
+                                    onResolveRequest = kasaViewModel::resolveAccessRequest,
+                                    onAssignRoleByUid = kasaViewModel::assignUserRoleByUid
                                 )
                             }
                         }

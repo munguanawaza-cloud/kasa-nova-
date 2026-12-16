@@ -54,10 +54,37 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Run Unit Tests and Build Debug APK
+      - name: Verify Gradle Dependencies
         run: |
           set -euo pipefail
-          gradle testDebugUnitTest assembleDebug --no-daemon
+          gradle :app:dependencies --configuration releaseRuntimeClasspath --no-daemon > /dev/null
+
+      - name: Run Unit Tests, Android Lint, and Build Debug APK
+        run: |
+          set -euo pipefail
+          gradle testDebugUnitTest lintDebug assembleDebug --no-daemon
+
+      - name: Upload Unit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KASA-NOVA-Unit-Test-Reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Android Lint Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KASA-NOVA-Lint-Report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.txt
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -77,7 +104,42 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check Release Signing Secrets
+        id: check_secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          missing=()
+          for name in \
+            RELEASE_KEYSTORE_BASE64 \
+            RELEASE_KEYSTORE_PASSWORD \
+            RELEASE_KEY_ALIAS \
+            RELEASE_KEY_PASSWORD
+          do
+            if [ -z "${!name:-}" ]; then
+              missing+=("$name")
+            fi
+          done
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Missing required release signing secret(s): ${missing[*]}"
+              exit 1
+            fi
+            echo "::notice::Release signing secrets not configured (${missing[*]}); skipping signed release build."
+            echo "secrets_ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "secrets_ready=true" >> "$GITHUB_OUTPUT"
+
       - name: Restore Firebase configuration
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
@@ -91,41 +153,32 @@ jobs:
           test -s app/google-services.json
 
       - name: Set up JDK 21
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: temurin
 
       - name: Setup Android SDK
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
 
       - name: Setup Gradle
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Validate Release Signing Secrets
+      - name: Decode and Validate Release Keystore
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-
-          for name in \
-            RELEASE_KEYSTORE_BASE64 \
-            RELEASE_KEYSTORE_PASSWORD \
-            RELEASE_KEY_ALIAS \
-            RELEASE_KEY_PASSWORD
-          do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::Missing required secret: $name"
-              exit 1
-            fi
-          done
 
           mkdir -p /tmp/kasa-release
 
@@ -140,10 +193,12 @@ jobs:
             -alias "$RELEASE_KEY_ALIAS"
 
       - name: Build Signed Release AAB and APK
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         env:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           set -euo pipefail
 
@@ -156,6 +211,7 @@ jobs:
             -Pandroid.injected.signing.key.password="$RELEASE_KEY_PASSWORD"
 
       - name: Verify APK Signature
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         run: |
           set -euo pipefail
 
@@ -167,6 +223,7 @@ jobs:
             verify --verbose --print-certs "$APK"
 
       - name: Verify Release AAB
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         run: |
           set -euo pipefail
 
@@ -177,6 +234,7 @@ jobs:
           jarsigner -verify -verbose -certs "$AAB"
 
       - name: Upload Release Artifacts
+        if: steps.check_secrets.outputs.secrets_ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: KASA-NOVA-Release-Artifacts
