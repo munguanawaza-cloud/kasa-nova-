@@ -144,7 +144,12 @@ data class KasaStrings(
     val moduleFleetTracking: String,
     val fleetConsentDisclosure: String,
     val moduleReminders: String,
-    val moduleWaitingList: String
+    val moduleWaitingList: String,
+    val masterTargetTitle: String,
+    val masterTargetDesc: String,
+    val masterTargetMilestones: String,
+    val masterTargetGap: String,
+    val masterTargetRules: String
 )
 
 val FrenchStrings = KasaStrings(
@@ -284,7 +289,12 @@ val FrenchStrings = KasaStrings(
     moduleFleetTracking = "Flotte & GPS",
     fleetConsentDisclosure = "Le suivi GPS enregistre votre trajet et vos visites clients uniquement pendant cette session de travail active, avec une notification visible et arrêt à tout moment.",
     moduleReminders = "Rappels WhatsApp",
-    moduleWaitingList = "Liste d'attente"
+    moduleWaitingList = "Liste d'attente",
+    masterTargetTitle = "Objectif Financier (90j) : 5 000 $ Cash Disponible",
+    masterTargetDesc = "Cash net en caisse — hors stock et créances",
+    masterTargetMilestones = "Étapes : J30 (1 500 $) · J60 (3 200 $) · J90 (5 000 $)",
+    masterTargetGap = "Écart restant pour l'objectif final",
+    masterTargetRules = "Règles : Stock exclu du cash · Échéances futures exclues · Séparation stricte USD / CDF"
 )
 
 val ArabicStrings = KasaStrings(
@@ -424,7 +434,12 @@ val ArabicStrings = KasaStrings(
     moduleFleetTracking = "الأسطول و GPS",
     fleetConsentDisclosure = "يقوم تتبع GPS بتسجيل مسارك وزيارات العملاء فقط أثناء جلسة العمل النشطة هذه، مع إشعار ظاهر باستمرار وإمكانية الإيقاف في أي وقت.",
     moduleReminders = "تذكيرات واتساب",
-    moduleWaitingList = "قائمة الانتظار"
+    moduleWaitingList = "قائمة الانتظار",
+    masterTargetTitle = "الهدف المالي (90 يوماً): 5,000$ كاش حر في اليد",
+    masterTargetDesc = "كاش محصل فعلياً في اليد — لا يشمل المخزون ولا الديون",
+    masterTargetMilestones = "المراحل: يوم 30 (1,500$) · يوم 60 (3,200$) · يوم 90 (5,000$)",
+    masterTargetGap = "العجز المتبقي للهدف النهائي",
+    masterTargetRules = "قواعد حاسمة: لا تحتسب المخزون نقداً · لا تحتسب الأقساط المستقبلية نقداً · فصل تام USD و CDF"
 )
 
 val LocalKasaStrings = staticCompositionLocalOf { ArabicStrings }

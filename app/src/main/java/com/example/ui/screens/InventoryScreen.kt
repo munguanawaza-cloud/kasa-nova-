@@ -232,6 +232,11 @@ fun InventoryScreen(
                 contentPadding = PaddingValues(bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (state.isOperationBusy && state.products.isEmpty()) {
+                    item {
+                        com.example.ui.components.KasaSkeletonList(itemCount = 4)
+                    }
+                }
                 if (selectedFilter == "SUPPLIERS") {
                     item {
                         Card(

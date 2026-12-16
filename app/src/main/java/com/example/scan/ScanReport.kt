@@ -281,8 +281,34 @@ object Scanner {
         for (c in s) append(if (c in '٠'..'٩') '0' + (c - '٠') else c)
     }
 
-    fun num(s: String): Double? =
-        digits(s).trim().replace('٫', '.').replace("٬", "").replace("،", "").replace(",", "").toDoubleOrNull()
+    fun num(s: String): Double? {
+        val clean = digits(s).trim().replace('٫', '.').replace("٬", "").replace("،", "").replace(" ", "")
+        if (clean.isEmpty()) return null
+        val hasDot = clean.contains('.')
+        val hasComma = clean.contains(',')
+        val normalized = when {
+            hasDot && hasComma -> {
+                if (clean.lastIndexOf('.') > clean.lastIndexOf(',')) {
+                    clean.replace(",", "")
+                } else {
+                    clean.replace(".", "").replace(',', '.')
+                }
+            }
+            hasComma -> {
+                val commaIndex = clean.lastIndexOf(',')
+                val digitsAfter = clean.length - 1 - commaIndex
+                if (digitsAfter in 1..2 && clean.indexOf(',') == commaIndex) {
+                    clean.replace(',', '.')
+                } else if (digitsAfter == 3 && clean.indexOf(',') == commaIndex && commaIndex <= 3) {
+                    clean.replace(",", "")
+                } else {
+                    clean.replace(',', '.')
+                }
+            }
+            else -> clean
+        }
+        return normalized.toDoubleOrNull()
+    }
 
     fun norm(s: String): String {
         val sb = StringBuilder()

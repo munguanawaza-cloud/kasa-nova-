@@ -47,6 +47,7 @@ import com.example.data.local.TransactionType
 import com.example.data.local.VisitOutcome
 import com.example.data.local.WorkShiftEntity
 import com.example.domain.InstallmentEngine
+import com.example.utils.ResilienceUtils
 import com.example.utils.TimeUtils
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
@@ -54,6 +55,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.functions.FirebaseFunctions
@@ -130,6 +132,7 @@ data class SyncReport(
     val syncedInstallmentSchedules: Int = 0,
     val syncedInstallmentReminders: Int = 0,
     val pulledRemoteRecords: Int = 0,
+    val failedTables: Map<String, String> = emptyMap(),
     val syncedAtMillis: Long = System.currentTimeMillis()
 ) {
     val totalSynced: Int
@@ -228,6 +231,31 @@ class FirebaseSyncManager(
     fun isFirebaseAvailable(): Boolean = getAuthOrNull() != null && getFirestoreOrNull() != null
 
     fun isCloudSignedIn(): Boolean = runCatching { getAuthOrNull()?.currentUser != null }.getOrDefault(false)
+
+    suspend fun <T> withSyncRetry(
+        maxRetries: Int = 3,
+        initialDelayMs: Long = 250L,
+        maxDelayMs: Long = 2000L,
+        block: suspend () -> T
+    ): T = ResilienceUtils.withExponentialBackoffAndJitter(
+        maxRetries = maxRetries,
+        initialDelayMs = initialDelayMs,
+        maxDelayMs = maxDelayMs,
+        shouldRetry = { t ->
+            t !is CancellationException && (
+                t is java.io.IOException ||
+                (t is FirebaseFirestoreException && (
+                    t.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    t.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+                )) ||
+                t.message?.contains("UNAVAILABLE", ignoreCase = true) == true ||
+                t.message?.contains("network", ignoreCase = true) == true ||
+                t.message?.contains("timeout", ignoreCase = true) == true
+            )
+        }
+    ) {
+        block()
+    }
 
     suspend fun getActiveShopId(): String? = try {
         val user = getAuthOrNull()?.currentUser ?: return null
@@ -476,18 +504,20 @@ class FirebaseSyncManager(
             }
             val docRef = db.collection("shops").document(shopId)
                 .collection("chat_messages").document(safeDocId)
-            if (!docRef.get().await().exists()) {
-                docRef.set(
-                    mapOf(
-                        "senderId" to user.uid,
-                        "senderRole" to resolvedRole,
-                        "senderName" to senderName.trim().ifBlank { resolvedRole }.take(80),
-                        "text" to cleanText.take(1000),
-                        "remoteId" to safeDocId,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            withSyncRetry {
+                if (!docRef.get().await().exists()) {
+                    docRef.set(
+                        mapOf(
+                            "senderId" to user.uid,
+                            "senderRole" to resolvedRole,
+                            "senderName" to senderName.trim().ifBlank { resolvedRole }.take(80),
+                            "text" to cleanText.take(1000),
+                            "remoteId" to safeDocId,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -513,66 +543,80 @@ class FirebaseSyncManager(
             val shopId = getActiveShopId()
                 ?: return@withContext Result.failure(IllegalStateException("Boutique non assignée. En attente d'approbation."))
 
+            val failedTablesMap = mutableMapOf<String, String>()
             var currentPath = "shops/$shopId"
-            try {
-                val shopDoc = db.collection("shops").document(shopId)
-                val claims = KasaFirebaseService.resolveShopClaims(context, forceRefresh = false)
-                val isOwner = claims?.role == "owner"
 
-                var syncedCustomersCount = 0
+            val shopDoc = db.collection("shops").document(shopId)
+            val claims = runCatching { KasaFirebaseService.resolveShopClaims(context, forceRefresh = false) }.getOrNull()
+            val roleClaim = claims?.role ?: "owner"
+            val isOwner = roleClaim == "owner"
+            val isAgent = roleClaim == "agent"
+
+            var syncedCustomersCount = 0
+            try {
                 val unsyncedCustomers = localDb.customerDao().getUnsynced()
                 for (c in unsyncedCustomers) {
                     val docId = c.remoteId.ifBlank { "cust_${c.id}" }
                     val docRef = shopDoc.collection("customers").document(docId)
                     currentPath = docRef.path
-                    val exists = docRef.get().await().exists()
-                    if (exists) {
-                        docRef.update(
-                            mapOf(
-                                "name" to c.name.take(120),
-                                "phone" to c.phone.take(40),
-                                "address" to c.address.take(200),
-                                "zone" to c.zone.take(80),
-                                "notes" to c.notes.take(400),
-                                "gpsLat" to c.gpsLat,
-                                "gpsLng" to c.gpsLng,
-                                "source" to c.source.take(50),
-                                "status" to c.status.take(30),
-                                "loyaltyPoints" to c.loyaltyPoints,
-                                "remoteId" to docId,
-                                "updatedAtMillis" to c.updatedAt,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                    } else {
-                        docRef.set(
-                            mapOf(
-                                "userId" to user.uid,
-                                "localId" to c.id,
-                                "remoteId" to docId,
-                                "name" to c.name.take(120),
-                                "phone" to c.phone.take(40),
-                                "address" to c.address.take(200),
-                                "zone" to c.zone.take(80),
-                                "notes" to c.notes.take(400),
-                                "gpsLat" to c.gpsLat,
-                                "gpsLng" to c.gpsLng,
-                                "source" to c.source.take(50),
-                                "status" to c.status.take(30),
-                                "loyaltyPoints" to c.loyaltyPoints,
-                                "updatedAtMillis" to c.updatedAt,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
+                    withSyncRetry {
+                        val exists = docRef.get().await().exists()
+                        if (exists) {
+                            docRef.update(
+                                mapOf(
+                                    "name" to c.name.take(120),
+                                    "phone" to c.phone.take(40),
+                                    "address" to c.address.take(200),
+                                    "zone" to c.zone.take(80),
+                                    "notes" to c.notes.take(400),
+                                    "gpsLat" to c.gpsLat,
+                                    "gpsLng" to c.gpsLng,
+                                    "source" to c.source.take(50),
+                                    "status" to c.status.take(30),
+                                    "loyaltyPoints" to c.loyaltyPoints,
+                                    "remoteId" to docId,
+                                    "updatedAtMillis" to c.updatedAt,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        } else {
+                            docRef.set(
+                                mapOf(
+                                    "userId" to user.uid,
+                                    "localId" to c.id,
+                                    "remoteId" to docId,
+                                    "name" to c.name.take(120),
+                                    "phone" to c.phone.take(40),
+                                    "address" to c.address.take(200),
+                                    "zone" to c.zone.take(80),
+                                    "notes" to c.notes.take(400),
+                                    "gpsLat" to c.gpsLat,
+                                    "gpsLng" to c.gpsLng,
+                                    "source" to c.source.take(50),
+                                    "status" to c.status.take(30),
+                                    "loyaltyPoints" to c.loyaltyPoints,
+                                    "updatedAtMillis" to c.updatedAt,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
                     }
                     localDb.customerDao().markSyncedWithRemoteId(c.id, docId)
                     syncedCustomersCount++
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, currentPath)
+                AppErrorLogger.logNonFatal(TAG, "Sync failed for customers", e)
+                failedTablesMap["customers"] = e.localizedMessage ?: e.message ?: "Unknown error"
+            }
 
-                var syncedProductsCount = 0
-                val unsyncedProducts = localDb.productDao().getUnsynced()
-                if (isOwner) {
+            var syncedProductsCount = 0
+            if (!isAgent) {
+                try {
+                    val unsyncedProducts = localDb.productDao().getUnsynced()
                     for (p in unsyncedProducts) {
                         val safeCategory = if (p.category in ProductCategory.ALL) p.category else ProductCategory.CUISINE
                         val docId = p.remoteId.ifBlank { "prod_${p.id}" }
@@ -626,9 +670,17 @@ class FirebaseSyncManager(
                         localDb.productDao().markSyncedWithRemoteId(p.id, docId)
                         syncedProductsCount++
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.WRITE, currentPath)
+                    AppErrorLogger.logNonFatal(TAG, "Sync failed for products", e)
+                    failedTablesMap["products"] = e.localizedMessage ?: e.message ?: "Unknown error"
                 }
+            }
 
-                var syncedSalesCount = 0
+            var syncedSalesCount = 0
+            try {
                 val unsyncedSales = localDb.saleDao().getUnsynced()
                 for (s in unsyncedSales) {
                     val docId = s.remoteId.ifBlank { "sale_${s.id}" }
@@ -682,8 +734,16 @@ class FirebaseSyncManager(
                     localDb.saleDao().markSyncedWithRemoteId(s.id, docId)
                     syncedSalesCount++
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, currentPath)
+                AppErrorLogger.logNonFatal(TAG, "Sync failed for sales", e)
+                failedTablesMap["sales"] = e.localizedMessage ?: e.message ?: "Unknown error"
+            }
 
-                var syncedPaymentsCount = 0
+            var syncedPaymentsCount = 0
+            try {
                 val unsyncedPayments = localDb.paymentDao().getUnsynced()
                 for (pay in unsyncedPayments) {
                     val docId = pay.remoteId.ifBlank { "inst_${pay.id}" }
@@ -710,8 +770,16 @@ class FirebaseSyncManager(
                     localDb.paymentDao().markSyncedWithRemoteId(pay.id, docId)
                     syncedPaymentsCount++
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, currentPath)
+                AppErrorLogger.logNonFatal(TAG, "Sync failed for payments", e)
+                failedTablesMap["payments"] = e.localizedMessage ?: e.message ?: "Unknown error"
+            }
 
-                var syncedExpensesCount = 0
+            var syncedExpensesCount = 0
+            try {
                 val unsyncedExpenses = localDb.expenseDao().getUnsynced()
                 for (exp in unsyncedExpenses) {
                     val docId = exp.remoteId.ifBlank { "exp_${exp.id}" }
@@ -739,15 +807,23 @@ class FirebaseSyncManager(
                     localDb.expenseDao().markSyncedWithRemoteId(exp.id, docId)
                     syncedExpensesCount++
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, currentPath)
+                AppErrorLogger.logNonFatal(TAG, "Sync failed for expenses", e)
+                failedTablesMap["expenses"] = e.localizedMessage ?: e.message ?: "Unknown error"
+            }
 
-                val expectedRole = when (claims?.role) {
-                    "owner" -> "OWNER"
-                    "agent" -> "AGENT"
-                    else -> null
-                }
-                val unsyncedChats = localDb.chatDao().getUnsynced()
-                var syncedChatsCount = 0
+            val expectedRole = when (roleClaim) {
+                "owner" -> "OWNER"
+                "agent" -> "AGENT"
+                else -> null
+            }
+            var syncedChatsCount = 0
+            try {
                 if (expectedRole != null) {
+                    val unsyncedChats = localDb.chatDao().getUnsynced()
                     for (msg in unsyncedChats) {
                         val docId = msg.remoteId.ifBlank { "chat_${msg.id}" }
                         val docRef = shopDoc.collection("chat_messages").document(docId)
@@ -769,8 +845,16 @@ class FirebaseSyncManager(
                         syncedChatsCount++
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, currentPath)
+                AppErrorLogger.logNonFatal(TAG, "Sync failed for chat_messages", e)
+                failedTablesMap["chat_messages"] = e.localizedMessage ?: e.message ?: "Unknown error"
+            }
 
-                var syncedShiftsCount = 0
+            var syncedShiftsCount = 0
+            try {
                 val unsyncedShifts = localDb.workShiftDao().getUnsynced()
                 for (shift in unsyncedShifts) {
                     val docId = shift.remoteId.ifBlank { "shift_${shift.id}" }
@@ -793,8 +877,12 @@ class FirebaseSyncManager(
                     localDb.workShiftDao().markSyncedWithRemoteId(shift.id, docId)
                     syncedShiftsCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["work_shifts"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedReconsCount = 0
+            var syncedReconsCount = 0
+            try {
                 val unsyncedRecons = localDb.cashReconciliationDao().getUnsynced()
                 for (rec in unsyncedRecons) {
                     val docId = rec.remoteId.ifBlank { "recon_${rec.id}" }
@@ -825,8 +913,12 @@ class FirebaseSyncManager(
                     localDb.cashReconciliationDao().markSyncedWithRemoteId(rec.id, docId)
                     syncedReconsCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["cash_reconciliations"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedExchangesCount = 0
+            var syncedExchangesCount = 0
+            try {
                 val unsyncedExchanges = localDb.currencyExchangeDao().getUnsynced()
                 for (fx in unsyncedExchanges) {
                     val docId = fx.remoteId.ifBlank { "fx_${fx.id}" }
@@ -854,8 +946,12 @@ class FirebaseSyncManager(
                     localDb.currencyExchangeDao().markSyncedWithRemoteId(fx.id, docId)
                     syncedExchangesCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["currency_exchanges"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedMovementsCount = 0
+            var syncedMovementsCount = 0
+            try {
                 val unsyncedMovements = localDb.stockMovementDao().getUnsynced()
                 for (mv in unsyncedMovements) {
                     val docId = mv.remoteId.ifBlank { "sm_${mv.id}" }
@@ -882,10 +978,14 @@ class FirebaseSyncManager(
                     localDb.stockMovementDao().markSyncedWithRemoteId(mv.id, docId)
                     syncedMovementsCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["stock_movements"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedSupplierDebtsCount = 0
-                val unsyncedSupplierDebts = localDb.supplierDebtDao().getUnsynced()
-                if (isOwner) {
+            var syncedSupplierDebtsCount = 0
+            if (isOwner) {
+                try {
+                    val unsyncedSupplierDebts = localDb.supplierDebtDao().getUnsynced()
                     for (sup in unsyncedSupplierDebts) {
                         val docId = sup.remoteId.ifBlank { "sup_${sup.id}" }
                         val docRef = shopDoc.collection("supplier_debts").document(docId)
@@ -914,9 +1014,13 @@ class FirebaseSyncManager(
                         localDb.supplierDebtDao().markSyncedWithRemoteId(sup.id, docId)
                         syncedSupplierDebtsCount++
                     }
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    failedTablesMap["supplier_debts"] = e.localizedMessage ?: e.message ?: "Error"
                 }
+            }
 
-                var syncedVehiclesCount = 0
+            var syncedVehiclesCount = 0
+            try {
                 val unsyncedVehicles = localDb.vehicleDao().getUnsynced()
                 for (veh in unsyncedVehicles) {
                     if (!isOwner && veh.driverUid.isNotBlank() && veh.driverUid != user.uid) continue
@@ -948,8 +1052,12 @@ class FirebaseSyncManager(
                     localDb.vehicleDao().markSyncedWithRemoteId(veh.id, docId)
                     syncedVehiclesCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["vehicles"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedTripsCount = 0
+            var syncedTripsCount = 0
+            try {
                 val unsyncedTrips = localDb.fleetTripDao().getUnsynced()
                 for (trip in unsyncedTrips) {
                     if (trip.consentAcceptedAtMillis <= 0L) continue
@@ -987,8 +1095,12 @@ class FirebaseSyncManager(
                     localDb.fleetTripDao().markSyncedWithRemoteId(trip.id, docId)
                     syncedTripsCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["fleet_trips"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedPointsCount = 0
+            var syncedPointsCount = 0
+            try {
                 val unsyncedPoints = localDb.gpsRoutePointDao().getUnsynced()
                 for (pt in unsyncedPoints) {
                     if (pt.lat !in -90.0..90.0 || pt.lng !in -180.0..180.0) continue
@@ -1021,8 +1133,12 @@ class FirebaseSyncManager(
                     localDb.gpsRoutePointDao().markSyncedWithRemoteId(pt.id, docId)
                     syncedPointsCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["gps_route_points"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedVisitsCount = 0
+            var syncedVisitsCount = 0
+            try {
                 val unsyncedVisits = localDb.customerVisitDao().getUnsynced()
                 for (visit in unsyncedVisits) {
                     if (visit.arrivalMillis <= 0L) continue
@@ -1065,8 +1181,12 @@ class FirebaseSyncManager(
                     localDb.customerVisitDao().markSyncedWithRemoteId(visit.id, docId)
                     syncedVisitsCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["customer_visits"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedSchedulesCount = 0
+            var syncedSchedulesCount = 0
+            try {
                 val unsyncedSchedules = localDb.installmentScheduleDao().getUnsynced()
                 for (schedule in unsyncedSchedules) {
                     if (schedule.saleId <= 0L || schedule.customerId <= 0L || schedule.amountDue <= 0.0) continue
@@ -1122,8 +1242,12 @@ class FirebaseSyncManager(
                     localDb.installmentScheduleDao().markSyncedWithRemoteId(schedule.id, docId)
                     syncedSchedulesCount++
                 }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["installment_schedules"] = e.localizedMessage ?: e.message ?: "Error"
+            }
 
-                var syncedRemindersCount = 0
+            var syncedRemindersCount = 0
+            try {
                 val unsyncedReminders = localDb.installmentReminderDao().getUnsynced()
                 for (reminder in unsyncedReminders) {
                     if (reminder.saleId <= 0L || reminder.dedupKey.isBlank()) continue
@@ -1170,49 +1294,40 @@ class FirebaseSyncManager(
                     localDb.installmentReminderDao().markSyncedWithRemoteId(reminder.id, docId)
                     syncedRemindersCount++
                 }
-
-                val pulledCount = pullRemoteUpdates(shopDoc, user.uid, isOwner)
-
-                val report = SyncReport(
-                    syncedCustomers = syncedCustomersCount,
-                    syncedProducts = syncedProductsCount,
-                    syncedSales = syncedSalesCount,
-                    syncedPayments = syncedPaymentsCount,
-                    syncedExpenses = syncedExpensesCount,
-                    syncedChatMessages = syncedChatsCount,
-                    syncedWorkShifts = syncedShiftsCount,
-                    syncedReconciliations = syncedReconsCount,
-                    syncedCurrencyExchanges = syncedExchangesCount,
-                    syncedStockMovements = syncedMovementsCount,
-                    syncedSupplierDebts = syncedSupplierDebtsCount,
-                    syncedVehicles = syncedVehiclesCount,
-                    syncedFleetTrips = syncedTripsCount,
-                    syncedRoutePoints = syncedPointsCount,
-                    syncedCustomerVisits = syncedVisitsCount,
-                    syncedInstallmentSchedules = syncedSchedulesCount,
-                    syncedInstallmentReminders = syncedRemindersCount,
-                    pulledRemoteRecords = pulledCount,
-                    syncedAtMillis = System.currentTimeMillis()
-                )
-                KasaFirebaseService.trackCloudSync(
-                    context = context,
-                    success = true,
-                    syncedCount = report.totalSynced
-                )
-                Result.success(report)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.WRITE, currentPath)
-                AppErrorLogger.logNonFatal(TAG, "Cloud sync error at $currentPath", e)
-                KasaFirebaseService.trackCloudSync(
-                    context = context,
-                    success = false,
-                    syncedCount = 0,
-                    errorType = e.javaClass.simpleName
-                )
-                Result.failure(e)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                failedTablesMap["installment_reminders"] = e.localizedMessage ?: e.message ?: "Error"
             }
+
+            val pulledCount = runCatching { pullRemoteUpdates(shopDoc, user.uid, isOwner) }.getOrDefault(0)
+
+            val report = SyncReport(
+                syncedCustomers = syncedCustomersCount,
+                syncedProducts = syncedProductsCount,
+                syncedSales = syncedSalesCount,
+                syncedPayments = syncedPaymentsCount,
+                syncedExpenses = syncedExpensesCount,
+                syncedChatMessages = syncedChatsCount,
+                syncedWorkShifts = syncedShiftsCount,
+                syncedReconciliations = syncedReconsCount,
+                syncedCurrencyExchanges = syncedExchangesCount,
+                syncedStockMovements = syncedMovementsCount,
+                syncedSupplierDebts = syncedSupplierDebtsCount,
+                syncedVehicles = syncedVehiclesCount,
+                syncedFleetTrips = syncedTripsCount,
+                syncedRoutePoints = syncedPointsCount,
+                syncedCustomerVisits = syncedVisitsCount,
+                syncedInstallmentSchedules = syncedSchedulesCount,
+                syncedInstallmentReminders = syncedRemindersCount,
+                pulledRemoteRecords = pulledCount,
+                failedTables = failedTablesMap,
+                syncedAtMillis = System.currentTimeMillis()
+            )
+            KasaFirebaseService.trackCloudSync(
+                context = context,
+                success = failedTablesMap.isEmpty(),
+                syncedCount = report.totalSynced
+            )
+            Result.success(report)
         }
     }
 

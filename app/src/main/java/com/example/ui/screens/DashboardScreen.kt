@@ -346,6 +346,16 @@ fun DashboardScreen(
                 }
             }
 
+            // 90-Day Master Financial Target: $5,000 Cash in Hand
+            item {
+                FinancialMasterTargetCard(
+                    currentCashUsd = cashBalanceUsd,
+                    currentCashCdf = cashBalanceCdf,
+                    stockCostValueUsd = kasaState?.financialSummary?.stockCostValueUsd ?: 0.0,
+                    activeReceivablesUsd = kasaState?.financialSummary?.activeDebtsUsd ?: 0.0
+                )
+            }
+
             // Middle Section: Total Sales / Revenue vs Total Expenses + Net Profit
             item {
                 Row(

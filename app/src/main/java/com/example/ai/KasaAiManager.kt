@@ -34,6 +34,11 @@ enum class AiQuickAction {
 
 class KasaAiManager {
 
+    companion object {
+        // UNVERIFIED: Model name "gemini-3.8-flash" pending confirmation from Firebase AI Logic docs.
+        const val UNVERIFIED_MODEL_NAME = "gemini-3.8-flash"
+    }
+
     private val systemInstructionText = """
         أنت KASA NOVA AI، وحدة التحليل والتوصيات الذكية لنظام HAMADA GROUP في كولويزي.
         مهامك: تحليل المبيعات، ترتيب أولويات التحصيل بناءً على مؤشر تقييم المخاطر (Risk Scoring) للأقساط المتأخرة لتحديد أولويات العملاء للاتصال بهم غداً، حساب الوصول لهدف 50 USD صافي ربح يومي، تحليل المخزون، وصياغة عروض البيع بالفرنسية والعربية.
@@ -42,7 +47,7 @@ class KasaAiManager {
 
     private val primaryModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = UNVERIFIED_MODEL_NAME,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             },
@@ -235,7 +240,7 @@ $topProducts
 
     private val leadModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = UNVERIFIED_MODEL_NAME,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
                 responseMimeType = "application/json"
@@ -274,7 +279,7 @@ $topProducts
 
     private val pitchModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = UNVERIFIED_MODEL_NAME,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             },

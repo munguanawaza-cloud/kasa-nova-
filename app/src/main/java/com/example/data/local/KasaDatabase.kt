@@ -419,6 +419,28 @@ abstract class KasaDatabase : RoomDatabase() {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS `audit_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `remote_id` TEXT NOT NULL, `actor_uid` TEXT NOT NULL, `actor_name` TEXT NOT NULL, `actor_role` TEXT NOT NULL, `action` TEXT NOT NULL, `target_table` TEXT NOT NULL, `target_id` TEXT NOT NULL, `operation_id` TEXT NOT NULL, `previous_value` TEXT NOT NULL, `new_value` TEXT NOT NULL, `reason` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `is_synced` INTEGER NOT NULL)"
             )
+
+            // High-Performance Query Indices (Non-Destructive & Idempotent)
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_sales_customer_id` ON `sales` (`customer_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_sales_day_key` ON `sales` (`day_key`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_sales_is_synced` ON `sales` (`is_synced`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_payments_sale_id` ON `payments` (`sale_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_payments_day_key` ON `payments` (`day_key`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_payments_is_synced` ON `payments` (`is_synced`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_installment_schedules_sale_id` ON `installment_schedules` (`sale_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_installment_schedules_customer_id` ON `installment_schedules` (`customer_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_installment_schedules_due_date` ON `installment_schedules` (`due_date`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_installment_schedules_status` ON `installment_schedules` (`status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_installment_schedules_is_synced` ON `installment_schedules` (`is_synced`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_expenses_day_key` ON `expenses` (`day_key`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_expenses_is_synced` ON `expenses` (`is_synced`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_customers_is_synced` ON `customers` (`is_synced`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_customers_phone` ON `customers` (`phone`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_products_is_synced` ON `products` (`is_synced`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_products_category` ON `products` (`category`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_stock_movements_product_id` ON `stock_movements` (`product_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_supplier_debts_status` ON `supplier_debts` (`status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_supplier_debts_is_synced` ON `supplier_debts` (`is_synced`)")
         }
 
         private fun addMissingColumns(
@@ -463,7 +485,15 @@ abstract class KasaDatabase : RoomDatabase() {
                 builder.openHelperFactory(factory)
             }
 
+            val schemaCallback = object : RoomDatabase.Callback() {
+                override fun onOpen(db: SupportSQLiteDatabase) {
+                    super.onOpen(db)
+                    ensureSchemaPreservingData(db)
+                }
+            }
+
             return builder
+                .addCallback(schemaCallback)
                 .addMigrations(*ALL_MIGRATIONS)
                 .build()
         }

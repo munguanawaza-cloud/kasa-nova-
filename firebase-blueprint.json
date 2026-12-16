@@ -103,21 +103,22 @@
     },
     "CashDrop": {
       "title": "CashDrop",
-      "description": "Safe Box cash drop initiated by Agent with 4-digit OTP confirmed by Owner",
+      "description": "Safe Box cash drop initiated by Agent with status tracking, no plaintext otp stored in documents",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "amount": { "type": "number" },
         "currency": { "type": "string", "enum": ["USD", "CDF"] },
-        "otp": { "type": "string" },
-        "status": { "type": "string", "enum": ["PENDING", "COMPLETED"] },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "locked", "expired"] },
         "agentName": { "type": "string" },
         "note": { "type": "string" },
+        "attempts": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
-        "confirmedAt": { "type": "string", "format": "date-time" }
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "amount", "currency", "otp", "status", "agentName", "note", "createdAt", "updatedAt"]
+      "required": ["userId", "amount", "currency", "status", "agentName", "note", "attempts", "createdAt"]
     },
     "ChatMessage": {
       "title": "ChatMessage",

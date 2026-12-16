@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.io.File
 
 /**
  * Provides EncryptedSharedPreferences backed by Android Keystore MasterKey with automatic fallback recovery on corruption.
@@ -33,6 +34,7 @@ object KasaPreferences {
                 try {
                     createEncryptedPrefs(appContext).also { instance = it }
                 } catch (e: Exception) {
+                    quarantinePrefs(appContext)
                     reset(appContext)
                     createEncryptedPrefs(appContext).also { instance = it }
                 }
@@ -40,8 +42,24 @@ object KasaPreferences {
         }
     }
 
+    internal fun quarantinePrefs(context: Context) {
+        val appContext = context.applicationContext
+        val prefsFile = File(File(appContext.applicationInfo.dataDir, "shared_prefs"), "$PREFS_FILE_NAME.xml")
+        if (prefsFile.exists()) {
+            runCatching {
+                val timestamp = System.currentTimeMillis()
+                val quarantined = File(prefsFile.parentFile, "${prefsFile.name}.unreadable-$timestamp")
+                prefsFile.copyTo(quarantined, overwrite = true)
+            }
+        }
+        runCatching {
+            File(appContext.filesDir, "prefs_unreadable_warning.flag").writeText(System.currentTimeMillis().toString())
+        }
+    }
+
     internal fun reset(context: Context) {
         val appContext = context.applicationContext
+        quarantinePrefs(appContext)
         instance = null
         // Never delete "_androidx_security_master_key_" from AndroidKeyStore here:
         // DbEncryption shares that default MasterKey alias to protect SQLCipher passphrases.

@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.core.CrashReporter
 import com.example.data.local.KasaDatabase
+import com.example.utils.ResilienceUtils
 import java.util.concurrent.TimeUnit
 
 class KasaSyncWorker(
@@ -32,7 +33,13 @@ class KasaSyncWorker(
             return Result.retry()
         }
 
-        val syncResult = syncManager.syncPendingData()
+        val syncResult = runCatching {
+            ResilienceUtils.withOperationTimeout(120_000L) {
+                syncManager.syncPendingData()
+            }
+        }.getOrElse { error ->
+            kotlin.Result.failure(error)
+        }
         return syncResult.fold(
             onSuccess = { report ->
                 Result.success(

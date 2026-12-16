@@ -356,6 +356,21 @@ fun OwnerDashboardScreen(
             }
         }
 
+        // 90-Day Master Financial Target: $5,000 Cash in Hand
+        item {
+            val actualUsdCash = if (state.financialSummary.expectedCashUsd != 0.0) {
+                state.financialSummary.expectedCashUsd
+            } else {
+                state.todayCollectionsUsd
+            }
+            FinancialMasterTargetCard(
+                currentCashUsd = actualUsdCash,
+                currentCashCdf = state.financialSummary.expectedCashCdf,
+                stockCostValueUsd = state.financialSummary.stockCostValueUsd,
+                activeReceivablesUsd = state.financialSummary.activeDebtsUsd
+            )
+        }
+
         // $50 USD Daily Net Profit Target & AI Coach Progress Card
         item {
             val targetUsd = 50.0

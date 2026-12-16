@@ -221,6 +221,11 @@ fun CrmScreen(
                 contentPadding = PaddingValues(bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (state.isOperationBusy && filtered.isEmpty()) {
+                    item {
+                        com.example.ui.components.KasaSkeletonList(itemCount = 4)
+                    }
+                }
                 items(filtered, key = { it.id }) { customer ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

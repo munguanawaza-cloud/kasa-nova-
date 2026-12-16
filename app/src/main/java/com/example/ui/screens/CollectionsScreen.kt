@@ -257,7 +257,11 @@ fun CollectionsScreen(
             }
         }
 
-        if (filteredInstallments.isEmpty()) {
+        if (state.isOperationBusy && filteredInstallments.isEmpty()) {
+            item {
+                com.example.ui.components.KasaSkeletonList(itemCount = 3)
+            }
+        } else if (filteredInstallments.isEmpty()) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Text(
