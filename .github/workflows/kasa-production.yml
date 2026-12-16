@@ -1,6 +1,9 @@
 name: KASA NOVA Remote Build
 
 on:
+  push:
+    branches:
+      - hamada/phase-b-c-execution
   workflow_dispatch:
 
 permissions:
