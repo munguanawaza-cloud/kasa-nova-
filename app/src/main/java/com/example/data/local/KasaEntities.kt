@@ -63,7 +63,13 @@ object StockMovementReason {
     const val ADJUSTMENT = "ADJUSTMENT"
 }
 
-@Entity(tableName = "customers")
+@Entity(
+    tableName = "customers",
+    indices = [
+        Index(value = ["is_synced"], name = "idx_customers_is_synced"),
+        Index(value = ["phone"], name = "idx_customers_phone")
+    ]
+)
 data class CustomerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
@@ -82,7 +88,13 @@ data class CustomerEntity(
     @ColumnInfo(name = "remote_id") val remoteId: String = ""
 )
 
-@Entity(tableName = "products")
+@Entity(
+    tableName = "products",
+    indices = [
+        Index(value = ["is_synced"], name = "idx_products_is_synced"),
+        Index(value = ["category"], name = "idx_products_category")
+    ]
+)
 data class ProductEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
@@ -116,7 +128,14 @@ data class ProductEntity(
     val isLowStock: Boolean get() = stockQuantity < minStockThreshold.coerceAtLeast(1)
 }
 
-@Entity(tableName = "sales")
+@Entity(
+    tableName = "sales",
+    indices = [
+        Index(value = ["customer_id"], name = "idx_sales_customer_id"),
+        Index(value = ["day_key"], name = "idx_sales_day_key"),
+        Index(value = ["is_synced"], name = "idx_sales_is_synced")
+    ]
+)
 data class SaleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "customer_id") val customerId: Long,
@@ -144,7 +163,14 @@ data class SaleEntity(
     @ColumnInfo(name = "remote_id") val remoteId: String = ""
 )
 
-@Entity(tableName = "payments")
+@Entity(
+    tableName = "payments",
+    indices = [
+        Index(value = ["sale_id"], name = "idx_payments_sale_id"),
+        Index(value = ["day_key"], name = "idx_payments_day_key"),
+        Index(value = ["is_synced"], name = "idx_payments_is_synced")
+    ]
+)
 data class PaymentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "sale_id") val saleId: Long,
@@ -158,7 +184,13 @@ data class PaymentEntity(
     @ColumnInfo(name = "remote_id") val remoteId: String = ""
 )
 
-@Entity(tableName = "expenses")
+@Entity(
+    tableName = "expenses",
+    indices = [
+        Index(value = ["day_key"], name = "idx_expenses_day_key"),
+        Index(value = ["is_synced"], name = "idx_expenses_is_synced")
+    ]
+)
 data class ExpenseEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
@@ -237,7 +269,12 @@ data class CashReconciliationEntity(
     @ColumnInfo(name = "remote_id") val remoteId: String = ""
 )
 
-@Entity(tableName = "stock_movements")
+@Entity(
+    tableName = "stock_movements",
+    indices = [
+        Index(value = ["product_id"], name = "idx_stock_movements_product_id")
+    ]
+)
 data class StockMovementEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "product_id") val productId: Long,
@@ -261,7 +298,16 @@ object InstallmentScheduleStatus {
     const val CANCELLED = "CANCELLED"
 }
 
-@Entity(tableName = "installment_schedules")
+@Entity(
+    tableName = "installment_schedules",
+    indices = [
+        Index(value = ["sale_id"], name = "idx_installment_schedules_sale_id"),
+        Index(value = ["customer_id"], name = "idx_installment_schedules_customer_id"),
+        Index(value = ["due_date"], name = "idx_installment_schedules_due_date"),
+        Index(value = ["status"], name = "idx_installment_schedules_status"),
+        Index(value = ["is_synced"], name = "idx_installment_schedules_is_synced")
+    ]
+)
 data class InstallmentScheduleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "sale_id") val saleId: Long,
@@ -374,7 +420,13 @@ object SupplierDebtStatus {
     const val PAID = "PAID"
 }
 
-@Entity(tableName = "supplier_debts")
+@Entity(
+    tableName = "supplier_debts",
+    indices = [
+        Index(value = ["status"], name = "idx_supplier_debts_status"),
+        Index(value = ["is_synced"], name = "idx_supplier_debts_is_synced")
+    ]
+)
 data class SupplierDebtEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "remote_id") val remoteId: String = "",

@@ -10,7 +10,9 @@ import java.io.File
 class KasaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        configureAppCheck(this, intent = null)
+        if (!"robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)) {
+            configureAppCheck(this, intent = null)
+        }
         CrashReporter.init(this)
         val crashFile = File(filesDir, "crash.txt")
         val currentHandler = Thread.getDefaultUncaughtExceptionHandler()

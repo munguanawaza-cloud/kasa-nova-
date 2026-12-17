@@ -61,7 +61,7 @@ class KasaTransactionConverters {
         InstallmentReminderEntity::class,
         AuditLogEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 @TypeConverters(KasaTransactionConverters::class)
@@ -101,6 +101,7 @@ abstract class KasaDatabase : RoomDatabase() {
         val MIGRATION_7_8: Migration = nonDestructiveMigration(7, 8)
         val MIGRATION_8_9: Migration = nonDestructiveMigration(8, 9)
         val MIGRATION_9_10: Migration = nonDestructiveMigration(9, 10)
+        val MIGRATION_10_11: Migration = nonDestructiveMigration(10, 11)
 
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -111,7 +112,8 @@ abstract class KasaDatabase : RoomDatabase() {
             MIGRATION_6_7,
             MIGRATION_7_8,
             MIGRATION_8_9,
-            MIGRATION_9_10
+            MIGRATION_9_10,
+            MIGRATION_10_11
         )
 
         private fun nonDestructiveMigration(startVersion: Int, endVersion: Int): Migration {
